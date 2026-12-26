@@ -50,15 +50,15 @@ Decision Log、SH取舍索引及C-E0交接是对应阶段的历史证据。已�
 
 | Capability | Owner | 其他实现 | Policy |
 | --- | --- | --- | --- |
-| Vertex请求协议、认证、传输 | ST | Shalistera仅来源参考 | ST only；不整体合并参考分支；聊天与多媒体共用官方Google域名白名单；封闭枚举RPC诊断与等待/缓存状态栏；Gemini 4冻结型号能力表（`argon`/`carbon`/`hydrogen` + 未知文本型号保守回退、排除`-image`）与采样/惩罚/`seed`剥离提示 vs 结构性冲突400报错分级 |
+| Vertex请求协议、认证、传输 | ST | Shalistera仅来源参考 | ST only；不整体合并参考分支；聊天与多媒体共用官方Google域名白名单；封闭枚举RPC诊断与等待/缓存状态栏；Gemini 4/Helium冻结型号能力表（`argon`/`carbon`/`hydrogen`/`neon`/`helium` + 未知文本型号保守回退、排除`-image`，`helium`支持`min→MINIMAL`，`hydrogen`/`neon`/`helium`支持`max→XHIGH`与`Flex`待实机核验）与采样/惩罚/`seed`剥离提示 vs 结构性冲突400报错分级；Vertex来源隐藏并屏蔽上游`Additional Parameters`（避免静默失效），其余渠道完整跟随上游 |
 | Thinking / Reasoning / Thought Signature | ST | 旧插件适配已撤回 | 按原始Part保存；编辑使对应正文重放失效；保留角色名前缀为独立无签名Part |
 | Tool Calling原生语义与历史 | ST | 柏宝后台执行不采用 | ST调用工具；保留id/name/参数/顺序/有效调用签名；functionCall仅经成对tool_invocations载体消息重放 |
 | Generate、Continue、Swipe、Regenerate | ST | Save Generate关闭 | 同一原生请求链 |
 | Partial / Failed / Canceled | ST | — | partial保留可用内容和终态；流式零内容错误抛错不落空消息；异常终态不自动执行工具、不重放未执行functionCall、不续发 |
 | 历史Prompt语义 | ST | — | 当前消息为语义来源，不能因旧response ID恢复已编辑/删除正文 |
-| 基础聊天保存 | ST | 柏宝恢复不采用 | 保持内部错误提示与不抛错语义，`saveChat`/`saveGroupChat`/`saveGroupBookmarkChat`/`saveChatConditional` 返回 `Promise<boolean>` 落盘结果；统一经 `withChatSaveLock` 串行持有 `isChatSaving`（自动保存维持 `1s` 默认等待，用户显式发起的原生 `createBranch`/`branchChat`/`createNewBookmark` 采用 `debounce_timeout.extended` `5s` 有界等待并在锁耗尽时显式告警），在首次 `await` 前同步绑定目标角色/群组与完整序列化聊天快照供首次写入和 `OVERWRITE` 确认重试共用，检查点落盘成功且原会话仍活跃后才写 `saveItemizedPrompts` 与更新父聊天，会话切换或保存失败时不误写其他会话、不留孤儿缓存、不劫持当前会话 |
+| 基础聊天保存 | ST | 柏宝恢复不采用 | 保持内部错误提示与不抛错语义，`saveChat`/`saveGroupChat`/`saveGroupBookmarkChat`/`saveChatConditional` 返回 `Promise<boolean>` 落盘结果；统一经 `withChatSaveLock` 串行持有 `isChatSaving`（自动保存维持 `1s` 默认等待，原生 `createBranch`/`branchChat`/`createNewBookmark` 采用 `5s` 有界等待并在锁耗尽时显式告警），融合 ST `1.20.x` `#6330`（`watchChatLoads`/`isChatLoading`/`chatLoadFailed`/`newChat`）与 `#5983`（60s 硬超时 + 单调递增 `activeSaveLockToken` 令牌），拒绝锁过期后的迟到 `OVERWRITE` 重试与 `A→B→A` 切回/重载竞态；绑定目标的分支/检查点快照在首次 `await` 前同步固定，落盘成功且原会话仍活跃后才写 `saveItemizedPrompts` 与父聊天 |
 | Save Generate / 后台任务 / 消息恢复 | 柏宝，但本组合不启用 | ST正常生成 | 整个Save Generate关闭；不保留Vertex内部调用契约 |
-| 世界书编辑器渲染、切换与清理 | ST | 柏宝箱仅保留UI增强 | Core负责单次容器级清理、按需增量关键词缓存、`originalData`按`uid`索引、前端克隆对齐及`/api/worldinfo/get`异步读取；柏宝箱移除空Vue根挂载与逐条强制回流补高循环 |
+| 世界书编辑器渲染、切换与清理 | ST | 柏宝箱仅保留UI增强 | Core负责单次容器级清理、按需增量关键词缓存、`originalData`按`uid`索引、前端克隆对齐及`/api/worldinfo/get`异步读取；`migrateWorldInfoData`仅在内存转换三态角色过滤、禁止加载/干跑期隐式写盘（保护回退至旧版可读性）；`saveWorldInfo`防抖改为按书名隔离的`Map`（切书/立即保存/删书/重命名仅取消对应书待发保存），`_save()`仅在`response.ok`时发射`WORLDINFO_UPDATED`；`promptEntrySources.outlets`对齐`#6156` `unshift`顺序；柏宝箱移除空Vue根挂载与逐条强制回流补高循环 |
 | 世界书 / 人设搜索 | ST | 柏宝箱搜索替换独立保留 | Core采用Shalistera `234cb02d` `Set`查找；柏宝箱编辑器搜索替换为独立UI能力 |
 | 世界书下拉分组/主题与全局选择器显示 | 柏宝箱 | — | 同次打开分组去重并复用未变书单；主题单次读取批量写入且签名覆盖全部29项样式；全局选择器对`#world_editor_select`的`change`仅按帧合并刷新标签显示，不重建下拉或重排选项 |
 | 自动重试/黑名单重试（Generate Retry） | 柏宝箱（可选，默认关闭） | — | 两个开关默认关闭且关闭时零解析直通；`chat_completion_source === 'vertexai'`一律直通，绝不接管Vertex生成生命周期 |
@@ -69,12 +69,24 @@ Decision Log、SH取舍索引及C-E0交接是对应阶段的历史证据。已�
 | 流式预览失败停止边界（`previewFailed`） | ST导出标志 + 柏宝箱尊重终态 | — | `StreamingProcessor`暴露`this.previewFailed`；柏宝箱`streamingRegexDefer`在`previewFailed`时不覆盖为全量重绘 |
 | 独立体验UI / 独立数据库服务 | 柏宝箱 / 柏宝库 | — | 不得获得Vertex生成生命周期所有权；备份列表fetch钩子按开关装配，重复`scrollTop`拦截合并为单一Owner |
 | 楼层管理器 / AI 标注改写（柏宝砚） | 柏宝箱 | 单独安装同名扩展或关闭开关时完整让出/卸载 | 仅走显式 `chat-completions` 副渠道（移除 `generateRaw`，白名单剥离采样参数并锁定路由凭据，绝不触碰主 API / Vertex）；按需挂载保存观察槽并绑定完整 `BoundChatTarget` + `saveChat` 布尔返回（未开启自动保存或未知模式 fail-closed，全异步点复验会话，`/del` 锁前置 `tool_invocations` 并优先识别命令报错）；世界书干跑由 ST Core 单一拥有：`isDryRun=true` 时维持抑制 `WORLDINFO_ENTRIES_LOADED`/`WORLDINFO_SCAN_DONE`/`WORLD_INFO_ACTIVATED`（含 Prompt Manager 干跑）与外部效果重置，并由 `getWorldInfoPrompt` 直接透传本次调用私有的 `allActivatedEntries` `Set` 及与 7 类提示词槽位同序平行的纯数据 `promptEntrySources`（`version: 1`，含 `{world, uid, content}` 等来源记录）供调用方按身份安全消费且无需重跑正则或宏；`stopPen()` 零残留且不挂 `pagehide` |
-| 角色列表缓存与 `DiskCache` 提升 | ST Core + 柏宝库浅表索引（按开关） | 关闭快速角色列表走 ST 原生 | ST Core 在 `DiskCache` 命中后回填 `memoryCache`（非 Android）；柏宝库 `/v1/characters/fast-all` 按每角色 `chats/<charName>` 目录 `stat` 精确失效、兼容旧版 V2 卡根层 `name`/`tags` 回退并对齐 `toShallow` 字段语义、剔除损坏或真无名卡（`SCHEMA = 3`）；柏宝箱删除死代码 `fastBootstrap.js` |
-| 聊天搜索与管理列表加速 | ST Core（关键词搜索）+ 柏宝库（空查询快表/最近聊天/备份摘要） | 关闭快表走 ST 原生 `/api/chats/search` | ST Core 采用 `createChatFragmentMatcher` `O(M)` 增量匹配并在文件名全命中时免读正文；柏宝库共享尾行解析（`SCHEMA = 3`）对齐原生 `getChatInfo` 空尾行/损坏尾行降级预览与数值 `mtimeMs`、强校验 `avatar_url` 单段包含边界防路径逃逸、GC 已删群聊文件并删除 `getFastChatGet` 死代码；柏宝箱删除旧二阶段 DOM 回退 |
+| 角色列表缓存与 `DiskCache` 提升 | ST Core + 柏宝库浅表索引（按开关） | 关闭快速角色列表走 ST 原生 | ST Core 在 `DiskCache` 命中后回填 `memoryCache`（非 Android）；柏宝库 `0.7.5` 引入内存 `png-text-patch.js` 零重编解码补丁（含 `init()` 失败回滚与 `exit()` 独立清理隔离）与 `FAST_CHARACTER_PARSE_CONCURRENCY = 16` 并发上限，`/v1/characters/fast-all` 继续按每角色 `chats/<charName>` 目录 `stat` 精确失效、兼容旧版 V2 卡根层 `name`/`tags` 回退并对齐 `toShallow` 字段语义、剔除损坏或真无名卡（`SCHEMA = 3`）；柏宝箱删除死代码 `fastBootstrap.js` |
+| 聊天搜索与管理列表加速 | ST Core（关键词/全局搜索）+ 柏宝库（空查询快表/最近聊天/备份摘要） | 关闭快表走 ST 原生 `/api/chats/search` | ST Core 全面采用上游 `1.20.x` `#6428`（`createTextMatcher`、`all: true`、`max`、`match_message`）与 `#6484`（`is_empty`），已删除个人冗余 `createChatFragmentMatcher`；柏宝库 `0.7.5` 共享尾行解析同步对齐 `is_empty`（`FAST_SEARCH_CACHE_SCHEMA = 4`，`CHAT_BACKUP_CACHE_SCHEMA = 3`）与原生空尾行/损坏尾行降级预览、强校验 `avatar_url` 单段包含边界防路径逃逸、GC 已删群聊文件；柏宝箱 `1.2.1` 快表显式放行 `all`/`max` 参数直通原生 `/api/chats/search` |
 | 键盘焦点扫描合并与前端 `fetch` 管线 / 设置保存 | ST Core（`keyboard.js` 唯一 Owner）+ 柏宝库 / 柏宝箱 | 关闭对应开关按槽位精确摘除或空槽直通 | ST Core 原生固化选择器索引（覆盖祖先组合类名）、`WeakSet` 去重、后台 512 上限有界队列、先祖先折叠再对风暴取最近公共祖先（LCA）；柏宝库删除全局 `MutationObserver` 劫持与客户端哈希丢写，`handleFastSettingsSave` 以发包前 FIFO 门控队列 `settingsSaveDispatchQueue` + 客户端纪元请求头 `X-Baibaoku-Save-Seq` + 单调 `settingsSaveSeq` 保证异步压缩与多连接下新设置不被旧请求覆盖，禁止发出后回退重发且派发前异常同步失效挂起缓存；柏宝箱收敛单一闭包绑定 `fetchPipeline`（安全兼容未打标外层第三方 `fetch` 包装，关闭主题懒加载时卸载并清空页面缓存） |
 | Token Count失败结算 / Tokenizer资源初始化 | ST | — | Core生命周期single-flight与失败结算由ST独立保证 |
 | Reasoning初始化 / 编辑与基础Chat导入 | ST | — | Handler单次装配；导入只创建新文件 |
 | 流式热路径降耗 / 世界书单轮扫描复用 / 宏纯文本快路径 / 闭合文件夹与楼层标签过滤 | ST Core（唯一 Owner） | Shalistera 仅参考；跨请求 `MarkdownRenderCache` 与 `stream-fadein` 分段 `morphdom` 不引入 | 后缀扫描 `getMessageDepth`、实例闭包在真实 DOM 写成功后再记录最近一次渲染状态 `lastElement`/`lastHtml`/`lastFade`（完整保留 `previewFailed` 契约）、单遍 `unhashHTMLSpans`（守卫下标越界与循环上限）、隐藏标签页 `250ms` 预览节流（切回前台立即恢复原 FPS，与柏宝箱 `content-visibility` 正交互补）；`WorldInfoBuffer` 单次扫描内两个 `BoundedTextCache`（各默认 16 项、`2,097,152` 个 UTF-16 单元软预算，超大单条允许独占缓存，覆盖 6 个上下文字段掩码，随局部实例自动 GC）；`evaluateMacros`（前置保留 `chat_id_hash`/`charPrompt`/自定义宏副作用并检查 `<`）与 `MacroEngine.evaluate`（保留前置/后置处理器）无 `{{` 纯文本快路径；`createClosedFolderFilter` 单次 `Set` 预索引与 `applyCharacterTagsToMessageDivs` `#chat > .mes` `Set` 过滤（修复 `mesIds=0` 边界） |
+
+## 个人补丁维护清单（每次上游升级前逐项评估保留 / 融合 / 删除）
+
+| 个人补丁 | 归属仓 | 保留原因 | 删除 / 退场条件 |
+| --- | --- | --- | --- |
+| Vertex Native 协议栈（含 Gemini 4 / Helium 能力表与 `DROP` 重放） | ST | 官方仍缺少完整的个人 Vertex 协议能力（区域白名单、Express+Project ID、`prefixMismatchBehavior=DROP`、`continuation_token` 续传、封闭枚举诊断、反代 origin 白名单、精确 Part 签名重放与 Additional Parameters 隔离） | 官方 Vertex 完整覆盖上述能力并通过现有 `test:vertex` 与 `VertexNative.e2e.js` 回归 |
+| 聊天保存锁令牌与目标快照绑定（`withChatSaveLock` + `Promise<boolean>`） | ST | 保护切卡、分支/检查点并发等待、`OVERWRITE` 锁过期迟到覆写与 `A→B→A` 重载竞态 | 上游提供等价的布尔落盘返回值、全路径共享锁令牌与分支/检查点目标绑定 |
+| 世界书 `allActivatedEntries` + `promptEntrySources` 与干跑隔离 | ST | 酒馆工具箱 / 柏宝砚需在干跑只读预览下安全读取精确条目来源而不触发全局扫描事件或重置外部激活态 | 上游 `getWorldInfoPrompt` 原生暴露等价公开来源契约且干跑无副作用 |
+| 世界书加载零隐式写盘、按书隔离防抖与 `response.ok` 门控 | ST | 防止只读打开/预览偷偷改写旧版世界书导致无法回滚、防止跨书防抖相互取消丢编辑、防止 HTTP 500 假成功广播 | 上游移除 `loadWorldInfo` 内隐式 `saveWorldInfo`、改为按书隔离防抖并校验 `response.ok` |
+| PNG 内存快速编解码与 16 并发解析（含 `init()` 回滚） | 柏宝库 | 大体量角色卡库冷扫内存与速度收益显著 | ST Core 或底层 `png-chunk-text` 正式解决内存与解码性能问题 |
+| Save Generate 不装配 | 柏宝箱 | 防止重复接管生成生命周期与未确认落盘恢复风险 | 上游提供经验证的彻底 Feature Off（零装配/零监听/零后台任务）且用户需要启用 |
+| 核心流式/扫描热路径优化与聊天导入排他防覆盖（`wx`/`COPYFILE_EXCL`） | ST | 面向千层长聊与大卡库的零持久缓存算法优化及多并发导入防覆盖 | 上游完整吸收对应算法与排他写入语义（注：原个人 `importCAIChat`、`createChatFragmentMatcher` 与 AI Studio 多 part 拼接已于 ST `1.20.1` 退场删除） |
 
 ## Disabled Features
 
@@ -502,3 +514,34 @@ Capability Ownership Review & Triad Non-Overlap：
 - **单一 Owner 与零伴随仓库改动**：世界书干跑（`isDryRun=true`）与 `getWorldInfoPrompt` 激活条目导出由 ST Core 唯一拥有。在维持干跑抑制 `WORLDINFO_ENTRIES_LOADED` / `WORLDINFO_SCAN_DONE` / `WORLD_INFO_ACTIVATED` 全局事件与外部效果重置的前提下，`getWorldInfoPrompt` 直接随返回值并行透传本次调用私有的 `allActivatedEntries` `Set`（`7a04d3ab2dd1a46a32a0fddf42eabed65d69ae22`）及与 7 类提示词槽位同序平行的纯数据 `promptEntrySources`（`version: 1`，含 `{world, uid, content}` 等来源身份元数据，`6710d78edcaf5ef837992818fb3b8d5c60214ada`），供酒馆工具箱等外部只读消费方在干跑模式下安全读取激活世界书条目身份而无需重跑正则/宏或恢复全局事件广播。
 - **三库兼容性核验**：`public/scripts/world-info.js` 原有返回字段签名完全向后兼容，顶部 `getTokenCountAsync` 锚点未动，柏宝库 `world-info.js` 补丁锚点与柏宝箱动态导入 `/scripts/world-info.js` 导出符号零受影响；`ST-BaiBai-Tools`（`personal/stable@84345b9ac394a093bb89d8251ab197335f8f0b5b`）与 `baibaoku`（`personal/stable@0f8bd4d167713234ed2b9a56a62b4b37bcaea610`）保持 **0 改动**，Save Generate 继续固定禁用。
 - **Merged & Published Status**：按用户授权合入 `SillyTavern:release`，冻结 Runtime `6710d78edcaf5ef837992818fb3b8d5c60214ada`，更新 `personal-release.json` 发布 **`v1.19.0-personal.3`**，并在核验 `0 ahead` 后清理 `stage/worldinfo-prompt-activated-entries`；`PRODUCTION_BASELINE.json` 的 `current_production` 仍保持 `v1.19.0-personal.1` 直至用户在飞牛 NAS 完成部署验收。
+
+### 2026-12-27 三仓联动升级至 ST 1.20.1 / 柏宝箱 1.2.1 / 柏宝库 0.7.5（候选验证冻结，待授权合入与发布）
+
+Candidate Combination & Branch Isolation（未动 `release` / `personal/stable` / `personal-release.json` / `PRODUCTION_BASELINE.json` / GHCR / NAS）：
+
+| Component | Candidate Branch | Upstream Target | Runtime / Dist SHA | Candidate HEAD |
+| --- | --- | --- | --- | --- |
+| Personal ST | `stage/upstream-1.20.1` | `1.20.1` (`591f1ebe607ef8939317be695b4c6235b98ae4fc`) | `f9703d48998358360a5c1e404ce6e01eb51ea103` | 本节提交 |
+| Personal ST-BaiBai-Tools | `candidate/baibai-1.2.1` | `1.2.1` (`932fffa921ffdedee649965c7c4c3aeb437093f0`) | `b1a56f7ce883f0a8ef980c574f2ad439492346f2`（双次构建 `dist/` 一致） | `992425534cf441909c329387698fe2622c27b1c0` |
+| Personal BaiBaoKu | `candidate/baibai-0.7.5` | `0.7.5` (`46e40e8c4f473eeba32f10b2e2fe72494b662899`) | `a0aaa8a89c5ce9049199fae1b7777e273b7d1305` | `a0e301c82f405ce190a2e817b9ba727ce7c8e65a` |
+
+Key Architectural Decisions & Safeguards（D1–D5 + R1–R10）：
+
+- **D1 / R3 Vertex 原生扩展与参数隔离**：在 `vertex-protocol.js` 新增 `gemini-4-neon`（`LOW`–`XHIGH`、`flex: true`、非流式 `65,536`）与 `gemini-helium`（`MINIMAL`–`XHIGH`、`flex: true`、非流式 `65,536`），`#model_vertexai_select` 的 `Gemini 4` 分组不挂 `data-mode="full"`（Express API Key / Project ID / 反代模式均可选择）；`prompt-converters.js` 将 Gemini 4 / Helium 工具调用 ID 绑定于 `nativeVertex && isGemini4` 并保留 `part.thought` 合并保护；`openai.js` 对 `vertexai` 隐藏 `#customize_additional_parameters`、展示原生协议提示并禁止透传 `additional_parameters`，其余渠道完整跟随上游。
+- **D2 / D3 / D4 / D5 跨仓协同与上游去重**：`default/config.yaml` 保留上游 `privateAddressWhitelist.mode: auto`；柏宝库 `0.7.5` 接入 `src/png-text-patch.js`（含 `init()` 失败自动回滚与 `exit()` 独立步骤清理隔离）与 `FAST_CHARACTER_PARSE_CONCURRENCY = 16`，对齐 ST `1.20.x` `is_empty` 语义（`FAST_SEARCH_CACHE_SCHEMA = 4`）；柏宝箱 `1.2.1` 快表显式放行 `all` / `max` 参数直通 ST `/api/chats/search`（R6），并补齐 `sharedChannels.ts` 中 `waitForBookApi()` 临时轮询与事件监听的 `teardownSharedChannels()` 回收（R4）；ST Core 按 D5 删除已被上游吸收的个人 `importCAIChat`、`createChatFragmentMatcher` 与 AI Studio 多 part 拼接，同时保留更强的个人排他导入（`wx`/`COPYFILE_EXCL`）及上游新增工作流（含 `pr-label-handler.yml`）的个人 Fork 守卫（R8）。
+- **R1 世界书迁移与持久化安全**：`migrateWorldInfoData` 仅在内存完成旧 `characterFilter` 对象向三态数组转换，禁止 `loadWorldInfo` / 干跑只读预览隐式写盘；`saveWorldInfo` 防抖表改为按书名隔离的 `Map`，避免编 A 书后加载或切 B 书互相取消保存；`_save()` 仅在 `response.ok` 时发射 `WORLDINFO_UPDATED`；`promptEntrySources.outlets` 对齐 `#6156` `unshift` 顺序。
+- **R2 聊天保存生命周期融合**：在 `withChatSaveLock` 中统一融合 ST `1.20.x` `#6330`（`watchChatLoads()`、`isChatLoading`、`chatLoadFailed`、`newChat`）与 `#5983`（60 秒硬超时 + 单调递增 `activeSaveLockToken` 令牌），防止等待锁超时、迟到 `OVERWRITE` 确认及 `A→B→A` 快速切回覆盖新会话。
+
+Local Candidate Verification Evidence（仅本机隔离验证，不替代实机 / NAS / 真实 Google API 验收）：
+
+- **Stage 1（伴随仓库单测与确定性构建）**：`baibaoku` 6 套单测 **71/71** 全绿（含 `test:png-text-patch` 4/4 与对合并后 ST 1.20.1 的 `test:perf-ownership` 15/15、5/5 宿主桥接零偏移）；`ST-BaiBai-Tools` `vue-tsc` 0 错误、6 套单测 **364/364** 全绿（含对合并后 ST 1.20.1 的 `test:personal-stable` 17/17、69/69 宿主符号对齐）及双次构建 `dist/` 哈希完全一致。
+- **Stage 2（ST Core 静态检查与单元测试）**：根目录与 `tests/` ESLint **0 错误**；`test:vertex` **44/44**、`test:reliability` **17/17**、`release.node.mjs` **13/13**、`test_stack.py` **5/5**、Jest **58/58 套件**全绿（Windows 沙箱说明：`resolve-file-in-directory.test.js` 5/5 因 Windows junction 符号链接在沙箱外复跑通过；`nanogpt-host.test.js` 21/21 因冷启动 ESM 导入耗时在 `--testTimeout=15000` 下全绿）。
+- **Stage 3A（ST Core 隔离 Playwright 浏览器 E2E，实机 Chrome，离线）**：17 个受影响套件共 79 项用例通过 **78/79**（`VertexNative` 21/21、`CoreStreaming` 12/12、`CorePerf*` 6/6、`ReasoningHiddenBlocks` 14/14、`ReasoningLifecycle` 1/1、`WorldInfoEditorSwitch` 1/1、`TokenizerFailure` 3/3、`EmptyChat` 3/3、`DeletedCheckpoint` 1/1、`SwipeChatChange`、`RegexDepthHidden`、`ToolCallSwipe`、`MessageStyleBlocks` 3/3、`ChatCompletionSource` 1/1）。唯一失败项 `WorldInfoActivationOrder.e2e.js` 为预期个人 Fork 有意差异：上游用例以 `isDryRun = true` 调用 `checkWorldInfo` 并依赖干跑触发 `WORLDINFO_ENTRIES_LOADED` 注入测试条目，而个人 Fork 刻意在干跑时抑制该事件；上游 `#6304` 外部激活排序优先级已在下方三仓联调脚本中以 `isDryRun = false` 独立验证通过。
+- **Stage 3B（三仓 + 日常全套扩展隔离真实浏览器联调，零外网）**：同时挂载 `SillyTavern 1.20.1`、`baibaoku 0.7.5`、`ST-BaiBai-Tools 1.2.1`、`JS-Slash-Runner`、`ST-Prompt-Template`、`tavern-toolbox-dist 0.65.3`、`tavern-toolbox-server` 与 `ST-Card-Workbench 0.7.0`，实测 `pageErrors = []`、`http500s = []`、`saveGenerateRequests = 0`；全部通过项包括柏宝库 `0.7.5` `png-text-patch` 与 5/5 桥接零告警启动、D3 `is_empty` 对齐与 R6 `all`/`max` 原生直通、R1 读盘/干跑零写盘（磁盘文件 SHA-256 逐字节不变）+ 双书独立防抖落盘 + `promptEntrySources.version === 1` + `#6304` 非干跑激活排序、R7 世界书编辑器三态过滤真实点击（`oneOf → required` 落盘且切书往返保持）、R2 聊天落盘与加载期保护、D1/R3 Vertex 隐藏并剥离 `additional_parameters` + 5 个 Gemini 4/Helium 型号在 `express`/`full` 双认证模式均可选 + 拦截 SSE 校验 `gemini-4-neon`/`gemini-helium` 思维链与状态栏、酒馆工具箱连接酒馆助手进入 `ready` 并开关面板、以及写卡工作台打开/关闭不干扰主聊天。
+
+NAS 1.20.x 迁移与实机验收清单（正式切换前必检）：
+
+1. **复核线上真实基线**：`PRODUCTION_BASELINE.json` 记录时间为 2026-11-21，部署前须在飞牛 NAS 实机核对当前运行的 ST 镜像 Digest、`ST-BaiBai-Tools` 与 `baibaoku` 精确 HEAD。
+2. **世界书升级前全量备份**：`1.20.0` 写入的新三态数组 `characterFilter` 无法被 `1.19.x` 读取。虽然 R1 已阻止只读打开与预览自动写盘，仍须在升级前备份 `data/<user>/worlds/`；若 NAS 存在同时填写「角色名 + 标签」的旧版混合过滤条目，首次手动编辑保存前先核对其 `ONE_OF` / `REQUIRED` 激活语义。
+3. **`config.yaml` 1.20.x 网络与会话配置核对**：保持 `privateAddressWhitelist.mode: auto`；在 Docker 容器内若需访问局域网模型接口或局域网 Vertex 反代，务必将对应局域网 IP / CIDR 显式加入 `privateAddressWhitelist.allowedRanges`（`mode: auto` 下反代与非受信请求走 `configuredOnlyAgent`，不会自动放行 Docker 宿主机或局域网网段）并同步保留 `vertexai.allowedReverseProxyOrigins`；经反向代理访问时核对 `forwardedHeaders.requireTrustedProxy` 与 `trustedProxies`；留意 `1.20.0` 新增的 `sessionTimeout`、退出登录使其他设备会话失效、默认 `uploads.maxFileSizeMb: 500` 及更严格的外部媒体限制对远程图片/音频/本地视频与多端登录的影响。
+4. **实机与真实模型 API 验收**：PC + 手机同时登录与反代客户端地址识别；真实 Google Vertex 调用 `gemini-4-neon` / `gemini-helium`（验证 `MINIMAL`–`XHIGH`、`Flex`、`prefixMismatchBehavior: 'DROP'`、非流式 `65,536` 与旧 `Argon`/`Carbon`/`Hydrogen` 无退化）；NAS 大角色卡库冷扫观测 `FAST_CHARACTER_PARSE_CONCURRENCY = 16` 下的峰值内存；以及工具箱完整业务流（世界书控制、Oracle、Correction、穿搭注入、AI 连接上限、Server 双端同步）与柏宝库扩展管理接管开/关双模式实测。

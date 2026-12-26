@@ -1,8 +1,9 @@
 import { test, expect } from '@playwright/test';
 import fs from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
 import { testSetup } from './frontent-test-utils.js';
 import { setConfigFilePath } from '../../src/util.js';
-setConfigFilePath(new URL('../../default/config.yaml', import.meta.url).pathname);
+setConfigFilePath(fileURLToPath(new URL('../../default/config.yaml', import.meta.url)));
 const { createVertexGeneration, vertexResultFrame } = await import('../../src/endpoints/backends/vertex-native.js');
 const { buildVertexRequest } = await import('../../src/endpoints/backends/vertex-protocol.js');
 const { Response: ProviderResponse } = await import('node-fetch');
