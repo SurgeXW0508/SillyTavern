@@ -3,19 +3,26 @@ import { getMessageDepth } from '../public/scripts/util/message-depth.js';
 import { getStreamingRenderInterval, HIDDEN_STREAMING_MIN_INTERVAL_MS } from '../public/scripts/util/streaming-render-policy.js';
 
 /**
- * Reference implementation matching upstream SillyTavern's full-array scan.
+ * Reference implementation matching upstream SillyTavern 1.20's slice/filter scan (#6193):
+ * hidden messages do not count towards depth, but have a depth equal to visible messages after them.
  * @param {{ is_system?: boolean }[]} chat
  * @param {number|string|undefined} messageId
  * @returns {number|undefined}
  */
 function legacyGetMessageDepth(chat, messageId) {
-    const usableMessages = chat.map((x, index) => ({ message: x, index })).filter(x => !x.message.is_system);
-    const indexOf = usableMessages.findIndex(x => x.index === Number(messageId));
-    return messageId >= 0 && indexOf !== -1 ? (usableMessages.length - indexOf - 1) : undefined;
+    if (messageId === null || messageId === undefined || typeof messageId === 'boolean') {
+        return undefined;
+    }
+    if (typeof messageId === 'string' && messageId.trim() === '') {
+        return undefined;
+    }
+    const index = Number(messageId);
+    const isChatMessage = Number.isInteger(index) && index >= 0 && index < chat.length;
+    return isChatMessage ? chat.slice(index + 1).filter(x => !x.is_system).length : undefined;
 }
 
 describe('getMessageDepth', () => {
-    test('counts only non-system messages strictly after target index', () => {
+    test('counts only non-system messages strictly after target index, including for hidden messages', () => {
         const messages = [
             { mes: 'u0' },
             { mes: 's1', is_system: true },
@@ -25,14 +32,14 @@ describe('getMessageDepth', () => {
         ];
         expect(getMessageDepth(messages, 0)).toBe(2);
         expect(getMessageDepth(messages, '0')).toBe(2);
-        expect(getMessageDepth(messages, 1)).toBeUndefined();
+        expect(getMessageDepth(messages, 1)).toBe(2);
         expect(getMessageDepth(messages, 2)).toBe(1);
         expect(getMessageDepth(messages, '2')).toBe(1);
-        expect(getMessageDepth(messages, 3)).toBeUndefined();
+        expect(getMessageDepth(messages, 3)).toBe(1);
         expect(getMessageDepth(messages, 4)).toBe(0);
     });
 
-    test('returns undefined for transient, out-of-bounds, system, null, boolean, or non-integer IDs', () => {
+    test('returns undefined for transient, out-of-bounds, null, boolean, or non-integer IDs', () => {
         const messages = [{ mes: 'first' }, { mes: 'second' }];
         for (const badId of [undefined, null, '', '   ', false, true, -1, '-1', 2, 99, 0.5, NaN, Infinity, 'abc']) {
             expect(getMessageDepth(messages, badId)).toBeUndefined();

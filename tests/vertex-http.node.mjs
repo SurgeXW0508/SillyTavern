@@ -45,7 +45,7 @@ before(async () => {
     await fs.writeFile(config, `vertexai:\n  allowedReverseProxyOrigins: [${JSON.stringify(providerOrigin)}]\ngemini:\n  thoughtSignatures: true\n`);
     setConfigFilePath(config); globalThis.DATA_ROOT = path.join(root, 'data');
     const { default: initFilter } = await import('../src/private-request-filter.js');
-    initFilter({ listen: false, enabled: true, privateAddressWhitelist: ['127.0.0.1/32'], logBlocked: false, logAllowed: false, allowUnresolvedHosts: false, enableKeepAlive: false });
+    initFilter({ listen: false, mode: true, privateAddressWhitelist: ['127.0.0.1/32'], logBlocked: false, logAllowed: false, allowUnresolvedHosts: false, enableKeepAlive: false });
     const { router } = await import('../src/endpoints/backends/chat-completions.js');
     ({ readVertexSse } = await import('../src/endpoints/backends/vertex-protocol.js'));
     const app = express(); app.use(express.json()); app.use((req, _res, next) => { req.user = { profile: { handle: 'synthetic' }, directories: { root } }; next(); });
@@ -82,6 +82,14 @@ test('native HTTP cancellation aborts the single upstream and redirects are not 
     for (let i = 0; i < 30 && !disconnects; i++) await sleep(10);
     assert.equal(disconnects, 1); assert.equal(calls.get('cancel'), 1);
     const wire = await (await call(input('redirect'))).text(); assert.match(wire, /VERTEX_NETWORK/); assert.equal(calls.get('redirect'), 1);
+});
+for (const model of ['gemini-4-neon', 'gemini-helium']) test(`native HTTP routes ${model} with expected thinking level and DROP policy`, async () => {
+    const scenario = `model-${model}`;
+    const res = await call({ ...input(scenario, false), model, reasoning_effort: model === 'gemini-helium' ? 'min' : 'max' });
+    const result = await res.json();
+    assert.equal(calls.get(scenario), 1);
+    assert.equal(result.vertexMeta.state, 'completed');
+    assert.deepEqual(result.responseContent.parts, parts);
 });
 for (const source of ['custom', 'makersuite']) for (const stream of [true, false]) test(`existing ${source} ${stream ? 'SSE' : 'JSON'} routing remains independent`, async () => {
     const request = { ...input('makersuite', stream), chat_completion_source: source, model: source === 'custom' ? 'fixture' : 'gemini-2.5-flash', custom_url: providerOrigin };

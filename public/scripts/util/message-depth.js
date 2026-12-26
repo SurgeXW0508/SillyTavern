@@ -6,7 +6,7 @@
  * history length. Recompute from live data so edits and reordering stay visible.
  * @param {{ is_system?: boolean }[]} messages Chat messages
  * @param {number|string|null|undefined} messageId Absolute message index
- * @returns {number|undefined} Depth, or undefined for system/transient messages
+ * @returns {number|undefined} Depth, or undefined for out-of-range/invalid message IDs
  */
 export function getMessageDepth(messages, messageId) {
     if (!Array.isArray(messages) || messageId === null || typeof messageId === 'boolean') {
@@ -17,7 +17,7 @@ export function getMessageDepth(messages, messageId) {
     }
 
     const index = Number(messageId);
-    if (!Number.isInteger(index) || index < 0 || index >= messages.length || !messages[index] || messages[index].is_system) {
+    if (!Number.isInteger(index) || index < 0 || index >= messages.length || !messages[index]) {
         return undefined;
     }
 

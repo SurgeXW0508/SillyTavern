@@ -42,3 +42,10 @@ targeted Git update in the fnOS Docker container terminal followed by a GUI cont
 restart. Skip this boilerplate during intermediate sub-steps, candidate iterations, or
 multi-part discussions where deployment is explicitly deferred. Never publish, update,
 restart, or modify production data without explicit user authorization.
+
+## Upstream Area Guides
+
+For SillyTavern core conventions when editing specific areas, also refer to upstream's area guides:
+- Browser runtime (`public/`): [public/AGENTS.md](public/AGENTS.md)
+- Node.js server (`src/`, `server.js`, `default/config.yaml`): [src/AGENTS.md](src/AGENTS.md)
+- Built-in extensions (`public/scripts/extensions/`): [public/scripts/extensions/AGENTS.md](public/scripts/extensions/AGENTS.md)

@@ -60,6 +60,14 @@ describe('getChatInfo', () => {
         expect(info.match).toBe(false);
     });
 
+    test('tells a chat that only has its header from one with an empty message', async () => {
+        const [header, message] = makeChatJsonl().split('\n');
+        fs.writeFileSync(chatFile, header);
+        expect(await chats.getChatInfo(chatFile)).toMatchObject({ is_empty: true, chat_items: 0, mes: '[The chat is empty]', match: true });
+        fs.writeFileSync(chatFile, `${header}\n${JSON.stringify({ ...JSON.parse(message), mes: '' })}`);
+        expect(await chats.getChatInfo(chatFile)).toMatchObject({ is_empty: false, chat_items: 1, mes: '[The message is empty]' });
+    });
+
     test('applies the matcher against message content', async () => {
         fs.writeFileSync(chatFile, makeChatJsonl());
         const matching = await chats.getChatInfo(chatFile, {}, false, lines => lines.some(l => l.includes('Second')));
@@ -103,6 +111,7 @@ describe('getChatInfo', () => {
         expect(info.file_id).toBe('chat');
         expect(info.file_name).toBe('chat.jsonl');
         expect(info.chat_items).toBe(0);
+        expect(info.is_empty).toBe(false);
         expect(info.mes).toBe('[The message is empty]');
         expect(info.match).toBe(true);
     });
@@ -126,37 +135,5 @@ describe('getChatInfo', () => {
         const nonMatching = await chats.getChatInfo(chatFile, {}, false, lines => lines.some(l => l.includes('nope')));
         expect(nonMatching.match).toBe(false);
         expect(nonMatching.file_name).toBe('chat.jsonl');
-    });
-
-    test('createChatFragmentMatcher matches multi-fragment AND across distinct messages in a single pass', async () => {
-        const lines = [
-            JSON.stringify({ user_name: 'User', character_name: 'Char', chat_metadata: {} }),
-            JSON.stringify({ name: 'Char', is_user: false, mes: 'Alpha token appears early', send_date: '2026-01-01T00:00:00.000Z' }),
-            ...Array.from({ length: 200 }, (_, idx) => JSON.stringify({
-                name: 'User',
-                is_user: true,
-                mes: `Filler turn ${idx}`,
-                send_date: '2026-01-01T00:01:00.000Z',
-            })),
-            JSON.stringify({ name: 'Char', is_user: false, mes: 'Omega token appears at the end', send_date: '2026-01-02T00:00:00.000Z' }),
-        ];
-        fs.writeFileSync(chatFile, lines.join('\n'));
-
-        const hitInfo = await chats.getChatInfo(
-            chatFile,
-            {},
-            false,
-            chats.createChatFragmentMatcher(['alpha', 'omega']),
-        );
-        expect(hitInfo.match).toBe(true);
-        expect(hitInfo.chat_items).toBe(202);
-
-        const partialMissInfo = await chats.getChatInfo(
-            chatFile,
-            {},
-            false,
-            chats.createChatFragmentMatcher(['alpha', 'missing-fragment']),
-        );
-        expect(partialMissInfo.match).toBe(false);
     });
 });

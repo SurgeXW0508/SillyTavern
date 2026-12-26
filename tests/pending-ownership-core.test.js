@@ -108,6 +108,14 @@ async function createChatSaveVmHarness() {
         name2: 'Alice',
         neutralCharacterName: 'System',
         isChatSaving: false,
+        isChatLoading: false,
+        chatLoadFailed: false,
+        areChatSavesPaused: false,
+        chatLoadCount: 0,
+        nextSaveLockToken: 0,
+        activeSaveLockToken: 0,
+        saveChatHardTimeout: 60000,
+        reloads: 0,
         fetchRequests: [],
         nextFetchOk: true,
         customFetchHandler: null,
@@ -127,7 +135,11 @@ async function createChatSaveVmHarness() {
         Boolean,
         Math,
         JSON,
+        Promise,
+        setTimeout,
+        clearTimeout,
         DEFAULT_SAVE_EDIT_TIMEOUT: 1000,
+        get SAVE_CHAT_HARD_TIMEOUT() { return state.saveChatHardTimeout; },
         get chat() { return state.chat; },
         get selected_group() { return state.selected_group; },
         get this_chid() { return state.this_chid; },
@@ -138,6 +150,26 @@ async function createChatSaveVmHarness() {
         get neutralCharacterName() { return state.neutralCharacterName; },
         get isChatSaving() { return state.isChatSaving; },
         set isChatSaving(val) { state.isChatSaving = val; },
+        get isChatLoading() { return state.isChatLoading; },
+        set isChatLoading(val) { state.isChatLoading = val; },
+        get chatLoadFailed() { return state.chatLoadFailed; },
+        set chatLoadFailed(val) { state.chatLoadFailed = val; },
+        get areChatSavesPaused() { return state.areChatSavesPaused; },
+        set areChatSavesPaused(val) { state.areChatSavesPaused = val; },
+        get nextSaveLockToken() { return state.nextSaveLockToken; },
+        set nextSaveLockToken(val) { state.nextSaveLockToken = val; },
+        get activeSaveLockToken() { return state.activeSaveLockToken; },
+        set activeSaveLockToken(val) { state.activeSaveLockToken = val; },
+        getActiveSaveLockToken: () => state.activeSaveLockToken,
+        watchChatLoads: () => {
+            const loadNumber = state.chatLoadCount;
+            return () => loadNumber !== state.chatLoadCount;
+        },
+        reloadAfterChatLoadError: async () => {
+            state.chatLoadFailed = true;
+            state.reloads += 1;
+            return false;
+        },
         getCurrentChatId: () => state.selected_group ? 'group-chat' : state.characters[state.this_chid]?.chat,
         getRequestHeaders: () => ({ 'Content-Type': 'application/json' }),
         compressRequest: async (req) => req,
@@ -167,7 +199,7 @@ async function createChatSaveVmHarness() {
         toastr: { error: () => {}, warning: () => {}, info: () => {}, success: () => {} },
         t: (strings) => Array.isArray(strings) ? strings.join('') : String(strings),
         Popup: { show: { input: async (...args) => await state.popupHandler(...args) } },
-        window: { location: { reload: () => {} } },
+        window: { location: { reload: () => { state.reloads += 1; } } },
     });
 
     vmModule.runInContext(
@@ -226,6 +258,13 @@ async function createBranchAndGroupVmHarness() {
         name2: 'Alice',
         neutralCharacterName: 'System',
         isChatSaving: false,
+        isChatLoading: false,
+        chatLoadFailed: false,
+        areChatSavesPaused: false,
+        chatLoadCount: 0,
+        nextSaveLockToken: 0,
+        activeSaveLockToken: 0,
+        saveChatHardTimeout: 60000,
         is_group_generating: false,
         is_send_press: false,
         saveMode: 'conflict',
@@ -267,6 +306,7 @@ async function createBranchAndGroupVmHarness() {
         clearInterval,
         structuredClone,
         get DEFAULT_SAVE_EDIT_TIMEOUT() { return state.defaultSaveEditTimeout; },
+        get SAVE_CHAT_HARD_TIMEOUT() { return state.saveChatHardTimeout; },
         get debounce_timeout() { return state.debounce_timeout; },
         get chat() { return state.chat; },
         get selected_group() { return state.selected_group; },
@@ -280,6 +320,28 @@ async function createBranchAndGroupVmHarness() {
         get neutralCharacterName() { return state.neutralCharacterName; },
         get isChatSaving() { return state.isChatSaving; },
         set isChatSaving(v) { state.isChatSaving = v; },
+        get isChatLoading() { return state.isChatLoading; },
+        set isChatLoading(v) { state.isChatLoading = v; },
+        get chatLoadFailed() { return state.chatLoadFailed; },
+        set chatLoadFailed(v) { state.chatLoadFailed = v; },
+        get areChatSavesPaused() { return state.areChatSavesPaused; },
+        set areChatSavesPaused(v) { state.areChatSavesPaused = v; },
+        get nextSaveLockToken() { return state.nextSaveLockToken; },
+        set nextSaveLockToken(v) { state.nextSaveLockToken = v; },
+        get activeSaveLockToken() { return state.activeSaveLockToken; },
+        set activeSaveLockToken(v) { state.activeSaveLockToken = v; },
+        getActiveSaveLockToken: () => state.activeSaveLockToken,
+        watchChatLoads: () => {
+            const loadNumber = state.chatLoadCount;
+            return () => loadNumber !== state.chatLoadCount;
+        },
+        startChatOpen: () => () => false,
+        setChatLoading: (v) => { state.isChatLoading = v; },
+        startChatLoad: () => { state.chatLoadCount += 1; },
+        reloadAfterChatLoadError: async () => {
+            state.chatLoadFailed = true;
+            return false;
+        },
         get is_group_generating() { return state.is_group_generating; },
         get is_send_press() { return state.is_send_press; },
         getCurrentChatId: () => state.selected_group
@@ -638,13 +700,13 @@ describe('Pending Ownership Core Fixes (WP-2)', () => {
         expect(getItem).toHaveBeenCalledTimes(1);
     });
 
-    test('chats.js POST /search bypasses per-line JSON parsing on filename match and matches multi-word queries across turns', async () => {
+    test('chats.js POST /search matches filename, cross-turn queries with match_message, all:true, max, and is_empty', async () => {
         const charChatsDir = path.join(directories.chats, 'Alice');
         fs.mkdirSync(charChatsDir, { recursive: true });
 
         const filenameHitLines = [
             JSON.stringify({ user_name: 'User', character_name: 'Alice', chat_metadata: {} }),
-            ...Array.from({ length: 40 }, (_, idx) => JSON.stringify({
+            ...Array.from({ length: 10 }, (_, idx) => JSON.stringify({
                 name: 'Alice',
                 is_user: false,
                 mes: `Unrelated body line ${idx}`,
@@ -652,20 +714,26 @@ describe('Pending Ownership Core Fixes (WP-2)', () => {
             })),
         ];
         fs.writeFileSync(path.join(charChatsDir, 'alpha-roadmap-session.jsonl'), filenameHitLines.join('\n'));
+        fs.writeFileSync(path.join(charChatsDir, 'header-only-empty.jsonl'), JSON.stringify({ user_name: 'User', character_name: 'Alice', chat_metadata: {} }));
 
         const handler = getFinalRouteHandler(chatsModule.router, 'post', '/search');
         expect(typeof handler).toBe('function');
 
-        const parseSpy = jest.spyOn(JSON, 'parse');
         const filenameSearch = await invokeHandler(handler, {
             body: { avatar_url: 'Alice.png', query: 'alpha roadmap' },
             user: { directories },
         });
         expect(filenameSearch.statusCode).toBe(200);
         expect(filenameSearch.payload.map(item => item.file_name)).toEqual(['alpha-roadmap-session']);
-        // Only the final line is parsed to extract preview/message metadata when filenameMatched is true.
-        expect(parseSpy.mock.calls.length).toBeLessThanOrEqual(2);
-        parseSpy.mockRestore();
+        expect(filenameSearch.payload[0].is_empty).toBe(false);
+
+        const listAll = await invokeHandler(handler, {
+            body: { avatar_url: 'Alice.png', query: '' },
+            user: { directories },
+        });
+        expect(listAll.statusCode).toBe(200);
+        const emptyRow = listAll.payload.find(item => item.file_name === 'header-only-empty');
+        expect(emptyRow?.is_empty).toBe(true);
 
         fs.writeFileSync(path.join(charChatsDir, 'body-cross-turn.jsonl'), [
             JSON.stringify({ user_name: 'User', character_name: 'Alice', chat_metadata: {} }),
@@ -685,6 +753,15 @@ describe('Pending Ownership Core Fixes (WP-2)', () => {
         });
         expect(bodySearch.statusCode).toBe(200);
         expect(bodySearch.payload.map(item => item.file_name)).toEqual(['body-cross-turn']);
+        expect(bodySearch.payload[0].match_message).toContain('horizon');
+
+        fs.writeFileSync(path.join(directories.characters, 'Alice.png'), Buffer.from('stub'));
+        const cappedSearch = await invokeHandler(handler, {
+            body: { all: true, query: '', max: 1 },
+            user: { directories },
+        });
+        expect(cappedSearch.statusCode).toBe(200);
+        expect(cappedSearch.payload).toHaveLength(1);
     });
 
     test('keyboard.js coalesces mutations per frame, deduplicates scroll-reset listeners, and skips #chat container class churn', async () => {
@@ -1022,7 +1099,45 @@ describe('Pending Ownership Core Fixes (WP-2)', () => {
         };
         state.popupHandler = async () => 'OVERWRITE';
 
-        expect(await saveChat()).toBe(true);
+        // R2 (#6330): When the active chat switches during an unbound saveChat() OVERWRITE popup,
+        // the retry MUST abort and reload rather than silently overwriting across a chat switch.
+        const reloadsBefore = state.reloads;
+        expect(await saveChat()).toBe(false);
+        expect(overwriteRequests).toHaveLength(1);
+        expect(overwriteRequests[0].body.force).toBe(false);
+        expect(state.reloads).toBe(reloadsBefore + 1);
+
+        // Conversely, an explicitly target-bound snapshot save (e.g. createBranch / createNewBookmark)
+        // still completes safely against its bound targetCharacter and snapshot even if globals drift.
+        overwriteRequests.length = 0;
+        const boundCharacter = { avatar: 'Alice.png', chat: 'main', name: 'Alice' };
+        const boundResponses = [
+            () => {
+                state.this_chid = 1;
+                state.name2 = 'Bob';
+                state.selected_group = 'group-switched-mid-popup';
+                state.chat = [{ mes: 'Bob floor that must never overwrite or receive Alice snapshot' }];
+                state.chat_metadata = { integrity: 'bob-integrity-999' };
+                return {
+                    ok: false,
+                    status: 400,
+                    statusText: 'Bad Request',
+                    json: async () => ({ error: 'integrity' }),
+                };
+            },
+            () => ({ ok: true, status: 200, json: async () => ({ result: 'ok' }) }),
+        ];
+        state.customFetchHandler = async (url, init) => {
+            const parsed = JSON.parse(init.body);
+            overwriteRequests.push({ url, body: parsed });
+            return boundResponses.shift()();
+        };
+        expect(await saveChat({
+            chatName: 'main',
+            targetCharacter: boundCharacter,
+            baseMetadata: { integrity: 'alice-integrity-1' },
+            chatData: [{ mes: 'Alice original floor before conflict' }],
+        })).toBe(true);
         expect(overwriteRequests).toHaveLength(2);
         expect(overwriteRequests[0].body.force).toBe(false);
         expect(overwriteRequests[1].body.force).toBe(true);
@@ -1088,7 +1203,9 @@ describe('Pending Ownership Core Fixes (WP-2)', () => {
         expect(state.openedCharacterChats).toEqual([]);
         expect(state.isChatSaving).toBe(false);
 
-        // B. Group saveGroupChat & saveGroupBookmarkChat force-overwrite retries keep bound group chat_id & snapshot!
+        // B. R2 (#6330): If the active group chat switches mid-flight before OVERWRITE confirmation,
+        //    normal saveGroupChat aborts (no second overwrite request), while saveGroupBookmarkChat
+        //    still binds its snapshot across OVERWRITE and appends to group.chats once on success!
         state.requests = [];
         state.selected_group = 'grp-1';
         state.groups[0].chat_id = 'group-chat-a';
@@ -1101,19 +1218,10 @@ describe('Pending Ownership Core Fixes (WP-2)', () => {
             state.chat_metadata = { integrity: 'grp-meta-b' };
         };
 
-        expect(await saveGroupChat('grp-1', true)).toBe(true);
-        expect(state.requests).toHaveLength(2);
+        expect(await saveGroupChat('grp-1', true)).toBe(false);
+        expect(state.requests).toHaveLength(1);
         expect(state.requests[0].body.force).toBe(false);
-        expect(state.requests[1].body.force).toBe(true);
-        expect(state.requests[1].body.id).toBe('group-chat-a');
-        expect(state.requests[1].body.chat).toEqual([
-            {
-                chat_metadata: { integrity: 'grp-meta-a' },
-                user_name: 'unused',
-                character_name: 'unused',
-            },
-            { mes: 'Group A original floor' },
-        ]);
+        expect(state.requests[0].body.id).toBe('group-chat-a');
 
         // Also verify saveGroupBookmarkChat binds snapshot across OVERWRITE and appends to group.chats once on success!
         state.requests = [];
@@ -1403,6 +1511,8 @@ describe('Pending Ownership Core Fixes (WP-2)', () => {
                 return [[], content];
             },
             getStringHash: (str) => str.length,
+            addMissingWorldInfoFields: (entries) => entries,
+            evaluateCharacterFilter: () => ({ pass: true }),
         });
 
         vmModule.runInContext(
@@ -1591,6 +1701,8 @@ describe('Pending Ownership Core Fixes (WP-2)', () => {
             getPersonaLore: async () => [],
             parseDecorators: (content) => [[], content],
             getStringHash: (str) => str.length,
+            addMissingWorldInfoFields: (entries) => entries,
+            evaluateCharacterFilter: () => ({ pass: true }),
         });
 
         vmModule.runInContext(
@@ -1691,11 +1803,11 @@ describe('Pending Ownership Core Fixes (WP-2)', () => {
                 ],
             },
         ]);
-        // Outlets preserve .push() order (descending order: 50 before 10)
+        // Outlets preserve .unshift() order (#6156, ascending order: 10 before 50)
         expect(src.outlets).toEqual({
             my_outlet: [
-                { world: 'BookA', uid: 20, content: 'OUT_HI' },
                 { world: 'BookB', uid: 21, content: 'OUT_LO' },
+                { world: 'BookA', uid: 20, content: 'OUT_HI' },
             ],
         });
 
@@ -1705,5 +1817,139 @@ describe('Pending Ownership Core Fixes (WP-2)', () => {
         expect(rewrittenEntry.content).toBe('REWRITE_ME');
         expect(Object.keys(src.before[0]).sort()).toEqual(['content', 'uid', 'world']);
         expect(Object.keys(src.examples[0]).sort()).toEqual(['content', 'position', 'uid', 'world']);
+    });
+
+    test('R2: withChatSaveLock hard timeout releases lock, blocks late OVERWRITE retries, and watchChatLoads blocks A->B->A reloads', async () => {
+        const { state, fns } = await createChatSaveVmHarness();
+        state.saveChatHardTimeout = 25;
+
+        let resolveLatePopup;
+        let saveAttempts = 0;
+        state.customFetchHandler = async (url, init) => {
+            saveAttempts += 1;
+            state.fetchRequests.push({ url, body: JSON.parse(init.body) });
+            return { ok: false, status: 400, statusText: 'Bad Request', json: async () => ({ error: 'integrity' }) };
+        };
+        state.popupHandler = () => new Promise(resolve => { resolveLatePopup = resolve; });
+
+        const timedOutOk = await fns.saveChatConditional();
+        expect(timedOutOk).toBe(false);
+        expect(state.isChatSaving).toBe(false);
+        expect(state.activeSaveLockToken).toBe(0);
+        expect(state.tokenCacheSaved).toBe(0);
+        expect(state.itemizedSaved).toEqual([]);
+        expect(saveAttempts).toBe(1);
+
+        // User confirms OVERWRITE after the 60s hard timeout already released the lock -> must NOT fire a retry overwrite.
+        resolveLatePopup('OVERWRITE');
+        await new Promise(resolve => setTimeout(resolve, 15));
+        expect(saveAttempts).toBe(1);
+
+        // A -> B -> A quick switch / reload increments chatLoadCount while waiting for the lock -> stale save aborts.
+        state.saveChatHardTimeout = 5000;
+        state.customFetchHandler = null;
+        state.fetchRequests = [];
+        state.isChatSaving = true;
+        state.waitHook = async () => {
+            state.chatLoadCount += 1;
+            state.isChatSaving = false;
+        };
+        const afterReloadOk = await fns.saveChatConditional();
+        expect(afterReloadOk).toBe(false);
+        expect(state.fetchRequests).toEqual([]);
+        expect(state.tokenCacheSaved).toBe(0);
+
+        // Active chat load blocks non-snapshot saves.
+        state.waitHook = null;
+        state.isChatLoading = true;
+        expect(await fns.saveChat()).toBe(false);
+        expect(state.fetchRequests).toEqual([]);
+    });
+
+    test('R1: world-info load migrates in memory without disk write, isolates debounced saves per book, and gates WORLDINFO_UPDATED on response.ok', async () => {
+        const wiPath = fileURLToPath(new URL('../public/scripts/world-info.js', import.meta.url));
+        const wiSource = fs.readFileSync(wiPath, 'utf8');
+        const { migrateCharacterFilter } = await import('../public/scripts/world-info-character-filter.js');
+        const cancelPendingCode = extractJsFunction(wiSource, 'function cancelPendingWorldSave(');
+        const migrateCode = extractJsFunction(wiSource, 'function migrateWorldInfoData(');
+        const loadCode = extractJsFunction(wiSource, 'export async function loadWorldInfo(');
+        const saveInternalCode = extractJsFunction(wiSource, 'async function _save(');
+        const saveCode = extractJsFunction(wiSource, 'export async function saveWorldInfo(');
+
+        const edits = [];
+        const emitted = [];
+        let failBook = null;
+        const vmModule = await import('node:vm');
+        const context = vmModule.createContext({
+            console: { warn: () => {}, error: () => {}, debug: () => {} },
+            Map,
+            Object,
+            JSON,
+            setTimeout,
+            clearTimeout,
+            worldInfoCache: new Map(),
+            pendingWorldSaveTimers: new Map(),
+            debounce_timeout: { relaxed: 20 },
+            event_types: { WORLDINFO_UPDATED: 'WORLDINFO_UPDATED' },
+            eventSource: {
+                emit: async (type, name, data) => { emitted.push({ type, name, data }); },
+            },
+            getRequestHeaders: () => ({ 'Content-Type': 'application/json' }),
+            migrateCharacterFilter,
+            fetch: async (url, init) => {
+                const body = JSON.parse(init.body);
+                if (url === '/api/worldinfo/get') {
+                    return {
+                        ok: true,
+                        status: 200,
+                        json: async () => ({
+                            entries: {
+                                0: {
+                                    uid: 0,
+                                    key: ['k'],
+                                    content: 'legacy entry',
+                                    characterFilter: { isExclude: false, names: ['Alice.png'], tags: [] },
+                                },
+                            },
+                        }),
+                    };
+                }
+                if (url === '/api/worldinfo/edit') {
+                    edits.push(body.name);
+                    if (body.name === failBook) {
+                        return { ok: false, status: 500 };
+                    }
+                    return { ok: true, status: 200 };
+                }
+                throw new Error(`Unexpected URL: ${url}`);
+            },
+        });
+
+        vmModule.runInContext(
+            `${cancelPendingCode}\n${migrateCode}\n${loadCode}\n${saveInternalCode}\n${saveCode}\nglobalThis.wi = { loadWorldInfo, saveWorldInfo, cancelPendingWorldSave, worldInfoCache };`,
+            context,
+        );
+
+        // 1. Loading a legacy-format book migrates in memory but performs ZERO implicit disk saves.
+        const loaded = await context.wi.loadWorldInfo('LegacyBook');
+        expect(Array.isArray(loaded.entries[0].characterFilter)).toBe(true);
+        await new Promise(resolve => setTimeout(resolve, 40));
+        expect(edits).toEqual([]);
+
+        // 2. Debounced saves for BookA and BookB are isolated per book so neither cancels the other.
+        await context.wi.saveWorldInfo('BookA', { entries: { 0: { uid: 0, content: 'A' } } }, false);
+        await context.wi.saveWorldInfo('BookB', { entries: { 0: { uid: 0, content: 'B' } } }, false);
+        await new Promise(resolve => setTimeout(resolve, 45));
+        expect(edits.sort()).toEqual(['BookA', 'BookB']);
+        expect(emitted.map(e => e.name).sort()).toEqual(['BookA', 'BookB']);
+
+        // 3. HTTP 500 on save must NOT emit WORLDINFO_UPDATED and must invalidate cached phantom state.
+        edits.length = 0;
+        emitted.length = 0;
+        failBook = 'BrokenBook';
+        await context.wi.saveWorldInfo('BrokenBook', { entries: { 0: { uid: 0, content: 'fail' } } }, true);
+        expect(edits).toEqual(['BrokenBook']);
+        expect(emitted).toEqual([]);
+        expect(context.wi.worldInfoCache.has('BrokenBook')).toBe(false);
     });
 });

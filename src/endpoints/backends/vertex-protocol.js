@@ -1,5 +1,5 @@
 // Adapted from Shalistera/SillyTavern 510fbb545f3c713c869e86fff106b3d1a830ce63.
-// Gemini 4 (Argon / Carbon / Hydrogen) REST contracts: https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/guides/gemini-4-argon
+// Gemini 4 (Argon / Carbon / Hydrogen / Neon / Helium) REST contracts: https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/guides/gemini-4-argon
 // Partial arguments: https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/tools/function-calling
 import { StringDecoder } from 'node:string_decoder';
 import { convertGooglePrompt, getPromptNames, calculateGoogleBudgetTokens } from '../../prompt-converters.js';
@@ -16,11 +16,13 @@ export class VertexError extends Error {
 
 const fail = message => { throw new VertexError('VERTEX_CONFIG', message, 400); };
 const object = value => value && typeof value === 'object' && !Array.isArray(value);
-const isGemini4 = model => typeof model === 'string' && /^gemini-4(?:[.-]|$)/i.test(model);
+const isGemini4Family = model => typeof model === 'string' && /^gemini-(?:4|helium)(?:[.-]|$)/i.test(model);
+const THINKING_LEVEL_ORDER = Object.freeze(['MINIMAL', 'LOW', 'MEDIUM', 'HIGH', 'XHIGH']);
 const CONSERVATIVE_GEMINI4_PROFILE = Object.freeze({
     label: 'Gemini 4',
     flex: false,
     v1SegmentCap: Object.freeze({ stream: 65536, nonStream: 32768 }),
+    minThinkingLevel: 'LOW',
     maxThinkingLevel: 'HIGH',
     prefixMismatchBehavior: 'DROP',
 });
@@ -29,6 +31,7 @@ const GEMINI4_TEXT_PROFILES = Object.freeze({
         label: 'Argon',
         flex: false,
         v1SegmentCap: Object.freeze({ stream: 65536, nonStream: 32768 }),
+        minThinkingLevel: 'LOW',
         maxThinkingLevel: 'HIGH',
         prefixMismatchBehavior: 'DROP',
     }),
@@ -36,6 +39,7 @@ const GEMINI4_TEXT_PROFILES = Object.freeze({
         label: 'Carbon',
         flex: false,
         v1SegmentCap: Object.freeze({ stream: 65536, nonStream: 32768 }),
+        minThinkingLevel: 'LOW',
         maxThinkingLevel: 'HIGH',
         prefixMismatchBehavior: 'DROP',
     }),
@@ -43,18 +47,36 @@ const GEMINI4_TEXT_PROFILES = Object.freeze({
         label: 'Hydrogen',
         flex: true,
         v1SegmentCap: Object.freeze({ stream: 65536, nonStream: 65536 }),
+        minThinkingLevel: 'LOW',
+        maxThinkingLevel: 'XHIGH',
+        prefixMismatchBehavior: 'DROP',
+    }),
+    neon: Object.freeze({
+        label: 'Neon',
+        flex: true,
+        v1SegmentCap: Object.freeze({ stream: 65536, nonStream: 65536 }),
+        minThinkingLevel: 'LOW',
+        maxThinkingLevel: 'XHIGH',
+        prefixMismatchBehavior: 'DROP',
+    }),
+    helium: Object.freeze({
+        label: 'Helium',
+        flex: true,
+        v1SegmentCap: Object.freeze({ stream: 65536, nonStream: 65536 }),
+        minThinkingLevel: 'MINIMAL',
         maxThinkingLevel: 'XHIGH',
         prefixMismatchBehavior: 'DROP',
     }),
 });
 export function gemini4TextProfile(model) {
-    if (!isGemini4(model) || /-image(?:-|$)/i.test(model)) return null;
+    if (!isGemini4Family(model) || /-image(?:-|$)/i.test(model)) return null;
+    if (/^gemini-helium(?:-|$)/i.test(model)) return GEMINI4_TEXT_PROFILES.helium;
     const variant = /^gemini-4-([a-z0-9]+)(?:-|$)/i.exec(model)?.[1]?.toLowerCase();
     return (variant && Object.hasOwn(GEMINI4_TEXT_PROFILES, variant))
         ? GEMINI4_TEXT_PROFILES[variant]
         : CONSERVATIVE_GEMINI4_PROFILE;
 }
-const modern = model => typeof model === 'string' && /^gemini-[34](?:[.-]|$)/i.test(model);
+const modern = model => typeof model === 'string' && /^gemini-(?:[34]|helium)(?:[.-]|$)/i.test(model);
 const STRICT_GEMINI3_MODEL_RE = /gemini-3\.[678]-flash|gemini-3\.5-flash-lite/i;
 export const isNoSamplingModel = model => Boolean(gemini4TextProfile(model)) || STRICT_GEMINI3_MODEL_RE.test(model);
 export const rejectsPrefillModel = model => Boolean(gemini4TextProfile(model)) || STRICT_GEMINI3_MODEL_RE.test(model);
@@ -75,13 +97,15 @@ function resolveThinkingLevel(model, effort) {
     if (/^gemini-3(?:\.0)?-pro(?:-|$)/i.test(model)) {
         return ['high', 'max'].includes(normalized) ? 'HIGH' : 'LOW';
     }
-    const noMinimal = isGemini4(model) || /gemini-3\.[78]-flash|-pro(?:-|$)/i.test(model);
+    const gemini4Profile = gemini4TextProfile(model);
+    const noMinimal = (gemini4Profile ? gemini4Profile.minThinkingLevel !== 'MINIMAL' : isGemini4Family(model))
+        || /gemini-3\.[78]-flash|-pro(?:-|$)/i.test(model);
     return {
-        min: noMinimal ? 'LOW' : 'MINIMAL',
+        min: gemini4Profile?.minThinkingLevel ?? (noMinimal ? 'LOW' : 'MINIMAL'),
         low: 'LOW',
         medium: 'MEDIUM',
         high: 'HIGH',
-        max: gemini4TextProfile(model)?.maxThinkingLevel ?? 'HIGH',
+        max: gemini4Profile?.maxThinkingLevel ?? 'HIGH',
     }[normalized];
 }
 
@@ -214,9 +238,9 @@ export function buildVertexRequest(request, options = vertexOptions(request.body
     if (options.gemini4) {
         const thinking = body.generationConfig.thinkingConfig;
         if (thinking?.thinkingBudget !== undefined) fail(`${options.gemini4.label} 使用 thinkingLevel，不支持 thinkingBudget。`);
-        const allowedLevels = options.gemini4.maxThinkingLevel === 'XHIGH'
-            ? ['LOW', 'MEDIUM', 'HIGH', 'XHIGH']
-            : ['LOW', 'MEDIUM', 'HIGH'];
+        const minIndex = THINKING_LEVEL_ORDER.indexOf(options.gemini4.minThinkingLevel || 'LOW');
+        const maxIndex = THINKING_LEVEL_ORDER.indexOf(options.gemini4.maxThinkingLevel || 'HIGH');
+        const allowedLevels = THINKING_LEVEL_ORDER.slice(Math.max(0, minIndex), Math.max(minIndex, maxIndex) + 1);
         if (thinking?.thinkingLevel && !allowedLevels.includes(thinking.thinkingLevel)) {
             fail(`${options.gemini4.label} thinkingLevel 只支持 ${allowedLevels.join('、')}。`);
         }

@@ -381,7 +381,7 @@ test('Gemini 2.5/3.x/4 capability matrix omits disabled sampling/penalties, maps
     assert.equal(buildVertexRequest(context({ model: 'gemini-3.1-flash-image', reasoning_effort: 'high' })).generationConfig.thinkingConfig.thinkingLevel, 'HIGH');
 
     const chatCompletionsSource = readFileSync(new URL('../src/endpoints/backends/chat-completions.js', import.meta.url), 'utf8');
-    const makerSuiteNoSamplingMatch = chatCompletionsSource.match(/const noSamplingModel = (\/[^/]+\/)\.test\(model\);/);
+    const makerSuiteNoSamplingMatch = chatCompletionsSource.match(/const noSamplingModel = (?:isGemini4 \|\| )?(\/[^/]+\/)\.test\(model\);/);
     assert.ok(makerSuiteNoSamplingMatch, 'MakerSuite noSamplingModel regex must stay aligned');
     const makerSuiteNoSampling = new RegExp(makerSuiteNoSamplingMatch[1].slice(1, -1));
     for (const model of ['gemini-2.5-pro', 'gemini-3-flash-preview', 'gemini-3.5-flash', 'gemini-3.5-flash-lite', 'gemini-3.6-flash', 'gemini-3.7-flash', 'gemini-3.8-flash']) {
@@ -671,12 +671,14 @@ test('reusableVertexDisplayResponse strips unexecuted functionCall parts while p
     ]);
 });
 
-test('Gemini 4 text capability profiles cover Argon, Carbon, Hydrogen, conservative fallback, and image exclusion', () => {
+test('Gemini 4 text capability profiles cover Argon, Carbon, Hydrogen, Neon, Helium, conservative fallback, and image exclusion', () => {
     const cases = [
-        { model: 'gemini-4-argon', label: 'Argon', flex: false, nonStreamV1Ok64k: false, maxLevel: 'HIGH' },
-        { model: 'gemini-4-carbon', label: 'Carbon', flex: false, nonStreamV1Ok64k: false, maxLevel: 'HIGH' },
-        { model: 'gemini-4-hydrogen', label: 'Hydrogen', flex: true, nonStreamV1Ok64k: true, maxLevel: 'XHIGH' },
-        { model: 'gemini-4-foo', label: 'Gemini 4', flex: false, nonStreamV1Ok64k: false, maxLevel: 'HIGH' },
+        { model: 'gemini-4-argon', label: 'Argon', flex: false, nonStreamV1Ok64k: false, minLevel: 'LOW', maxLevel: 'HIGH' },
+        { model: 'gemini-4-carbon', label: 'Carbon', flex: false, nonStreamV1Ok64k: false, minLevel: 'LOW', maxLevel: 'HIGH' },
+        { model: 'gemini-4-hydrogen', label: 'Hydrogen', flex: true, nonStreamV1Ok64k: true, minLevel: 'LOW', maxLevel: 'XHIGH' },
+        { model: 'gemini-4-neon', label: 'Neon', flex: true, nonStreamV1Ok64k: true, minLevel: 'LOW', maxLevel: 'XHIGH' },
+        { model: 'gemini-helium', label: 'Helium', flex: true, nonStreamV1Ok64k: true, minLevel: 'MINIMAL', maxLevel: 'XHIGH' },
+        { model: 'gemini-4-foo', label: 'Gemini 4', flex: false, nonStreamV1Ok64k: false, minLevel: 'LOW', maxLevel: 'HIGH' },
     ];
     const prefillMessages = [{ role: 'user', content: 'hi' }, { role: 'assistant', content: 'trailing' }];
 
@@ -699,11 +701,12 @@ test('Gemini 4 text capability profiles cover Argon, Carbon, Hydrogen, conservat
         const built = buildVertexRequest(req, opts);
         assert.equal(opts.autoContinue, true);
         assert.equal(opts.apiVersion, 'v1beta1');
+        assert.equal(opts.streamArguments, true);
         assert.deepEqual(opts.ignoredParameters, ['temperature', 'top_p', 'top_k', 'frequency_penalty', 'presence_penalty', 'seed']);
         for (const key of ['temperature', 'topP', 'topK', 'frequencyPenalty', 'presencePenalty', 'seed']) {
             assert.equal(built.generationConfig[key], undefined);
         }
-        assert.equal(built.generationConfig.thinkingConfig.thinkingLevel, 'LOW');
+        assert.equal(built.generationConfig.thinkingConfig.thinkingLevel, c.minLevel);
         assert.equal(built.generationConfig.thinkingConfig.prefixMismatchBehavior, 'DROP');
 
         // Auto API version stays on v1beta1 for Gemini 4 even when autoContinue is unchecked; explicit v1 is still honored within single-segment caps.
@@ -723,12 +726,12 @@ test('Gemini 4 text capability profiles cover Argon, Carbon, Hydrogen, conservat
         assert.throws(() => vertexOptions({ ...base, model: c.model, vertexai_region: 'us-central1' }), new RegExp(c.label));
         assert.throws(() => buildVertexRequest(context({ model: c.model, request_images: true })), new RegExp(c.label));
 
-        // Maximum reasoning effort maps to XHIGH on Hydrogen and HIGH on Argon/Carbon/unknown.
+        // Maximum reasoning effort maps to XHIGH on Hydrogen/Neon/Helium and HIGH on Argon/Carbon/unknown.
         const maxBuilt = buildVertexRequest(context({ model: c.model, reasoning_effort: 'max' }));
         assert.equal(maxBuilt.generationConfig.thinkingConfig.thinkingLevel, c.maxLevel);
         assert.equal(maxBuilt.generationConfig.thinkingConfig.prefixMismatchBehavior, 'DROP');
 
-        // Flex PayGo: allowed on global for Hydrogen, rejected on Argon/Carbon/unknown; non-global Flex always rejected.
+        // Flex PayGo: allowed on global for Hydrogen/Neon/Helium, rejected on Argon/Carbon/unknown; non-global Flex always rejected.
         if (c.flex) {
             assert.equal(vertexOptions({ ...base, model: c.model, vertexai_service_tier: 'flex', vertexai_region: 'global' }).tier, 'flex');
         } else {
@@ -736,14 +739,17 @@ test('Gemini 4 text capability profiles cover Argon, Carbon, Hydrogen, conservat
         }
         assert.throws(() => vertexOptions({ ...base, model: c.model, vertexai_service_tier: 'flex', vertexai_region: 'us' }), /Flex 需要 global/);
 
-        // Single-segment v1 non-streaming cap: 65536 passes on Hydrogen, throws on 32768-capped models; 65537 throws on all.
-        const nonStream64k = { ...base, model: c.model, stream: false, max_tokens: 65536, vertexai_api_version: 'v1' };
-        if (c.nonStreamV1Ok64k) {
-            assert.equal(vertexOptions(nonStream64k).max, 65536);
-        } else {
-            assert.throws(() => vertexOptions(nonStream64k), /v1beta1/);
+        // Output budget boundaries around 65536 (v1 stream/non-stream caps).
+        for (const budget of [65534, 65535, 65536]) {
+            assert.equal(vertexOptions({ ...base, model: c.model, stream: true, max_tokens: budget, vertexai_api_version: 'v1' }).max, budget);
+            const nonStreamReq = { ...base, model: c.model, stream: false, max_tokens: budget, vertexai_api_version: 'v1' };
+            if (c.nonStreamV1Ok64k) {
+                assert.equal(vertexOptions(nonStreamReq).max, budget);
+            } else {
+                assert.throws(() => vertexOptions(nonStreamReq), /v1beta1/);
+            }
         }
-        assert.throws(() => vertexOptions({ ...nonStream64k, max_tokens: 65537 }), /v1beta1/);
+        assert.throws(() => vertexOptions({ ...base, model: c.model, stream: false, max_tokens: 65537, vertexai_api_version: 'v1' }), /v1beta1/);
     }
 
     // Image variant under gemini-4-* stays outside the text capability profile.
@@ -755,16 +761,21 @@ test('Gemini 4 text capability profiles cover Argon, Carbon, Hydrogen, conservat
     assert.equal(imageBuilt.generationConfig.seed, 9);
     assert.equal(imageBuilt.generationConfig.thinkingConfig.prefixMismatchBehavior, undefined);
 
-    // index.html exposes Hydrogen, Carbon, and Argon under the Vertex Gemini 4 optgroup.
+    // index.html exposes Neon, Carbon, Hydrogen, Helium, and Argon under the Vertex Gemini 4 optgroup without data-mode="full" lockout.
     const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
     const vertexSelect = html.match(/<select id="model_vertexai_select">[\s\S]*?<\/select>/)?.[0] || '';
     const gemini4Group = vertexSelect.match(/<optgroup label="Gemini 4">[\s\S]*?<\/optgroup>/)?.[0] || '';
     const gemini4Options = [...gemini4Group.matchAll(/<option value="([^"]+)">/g)].map(m => m[1]);
-    assert.deepEqual(gemini4Options, ['gemini-4-hydrogen', 'gemini-4-carbon', 'gemini-4-argon']);
+    assert.deepEqual(gemini4Options, ['gemini-4-neon', 'gemini-4-carbon', 'gemini-4-hydrogen', 'gemini-helium', 'gemini-4-argon']);
+
+    // R3: Vertex source hides Additional Parameters button and omits additional_parameters in openai.js.
+    const openaiSource = readFileSync(new URL('../public/scripts/openai.js', import.meta.url), 'utf8');
+    assert.match(openaiSource, /settings\.chat_completion_source !== chat_completion_sources\.VERTEXAI/);
+    assert.match(openaiSource, /const isVertexNative = oai_settings\.chat_completion_source === chat_completion_sources\.VERTEXAI;/);
 });
 
 test('Gemini 4 replays unchanged turn signatures with prefixMismatchBehavior=DROP across prompt prefix mutations while stripping self-edited turns', async () => {
-    for (const model of ['gemini-4-argon', 'gemini-4-carbon', 'gemini-4-hydrogen', 'gemini-4-foo']) {
+    for (const model of ['gemini-4-argon', 'gemini-4-carbon', 'gemini-4-hydrogen', 'gemini-4-neon', 'gemini-helium', 'gemini-4-foo']) {
         const signedTextParts = [
             { thought: true, text: 'initial reasoning', thoughtSignature: `THOUGHT_SIG_${model}` },
             { text: 'Unchanged assistant reply.', thoughtSignature: `TEXT_SIG_${model}` },
@@ -863,6 +874,20 @@ test('Gemini 4 replays unchanged turn signatures with prefixMismatchBehavior=DRO
         assert.deepEqual(hopModelTurns[0].parts, parallelToolParts);
         assert.equal(hopModelTurns[0].parts[2].thoughtSignature, undefined);
         assert.deepEqual(hopModelTurns[1].parts, signedTextParts);
+        // Verify tool call / response IDs round-trip on all Gemini 4 + Helium models (including non-replay fallback path).
+        const toolResponseTurn = hopBodies[0].contents.find(c => c.role === 'user' && c.parts.some(p => p.functionResponse));
+        assert.deepEqual(toolResponseTurn.parts.map(p => p.functionResponse.id), ['call-1', 'call-2']);
+        const nonReplayToolBody = buildVertexRequest(context({
+            model,
+            tools: [tool('lookup')],
+            messages: [
+                { role: 'user', content: 'Run lookup' },
+                { role: 'assistant', content: '', tool_calls: [{ id: 'fallback-id-1', function: { name: 'lookup', arguments: '{"content":"X"}' } }] },
+                { role: 'tool', tool_call_id: 'fallback-id-1', content: 'result X' },
+            ],
+        }));
+        assert.equal(nonReplayToolBody.contents[1].parts[0].functionCall.id, 'fallback-id-1');
+        assert.equal(nonReplayToolBody.contents[2].parts[0].functionResponse.id, 'fallback-id-1');
 
         // 3. When the assistant turn's own text or role is altered (even if message.signature is also present), stale signatures are never re-attached.
         const postProcessedBody = buildVertexRequest(context({

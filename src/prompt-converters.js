@@ -390,7 +390,7 @@ export function convertCohereMessages(messages, names) {
     }
 
     messages.forEach((msg, index) => {
-        // Tool calls require an assistent primer
+        // Tool calls require an assistant primer
         if (Array.isArray(msg.tool_calls)) {
             if (index > 0 && messages[index - 1].role === 'assistant') {
                 msg.content = messages[index - 1].content;
@@ -454,7 +454,8 @@ export function convertGooglePrompt(messages, model, useSysPrompt, names, { nati
     const toolNameMap = {};
 
     // https://ai.google.dev/gemini-api/docs/latest-model#prefilled-model-turn-validation
-    const noPrefillModel = /gemini-3\.[678]-flash|gemini-3\.5-flash-lite/.test(model);
+    const isGemini4 = /^gemini-(?:4|helium)(?:-|$)/i.test(model);
+    const noPrefillModel = isGemini4 || /gemini-3\.[678]-flash|gemini-3\.5-flash-lite/i.test(model);
 
     const contents = [];
     messages.forEach((message, index) => {
@@ -545,7 +546,7 @@ export function convertGooglePrompt(messages, model, useSysPrompt, names, { nati
                     };
 
                     // https://ai.google.dev/gemini-api/docs/gemini-3#media_resolution
-                    if (/gemini-[34]/.test(model) && mediaResolution) {
+                    if ((isGemini4 || /gemini-3/i.test(model)) && mediaResolution) {
                         part.mediaResolution = {
                             level: mediaResolution,
                         };
@@ -561,7 +562,7 @@ export function convertGooglePrompt(messages, model, useSysPrompt, names, { nati
                 const name = toolNameMap[part.tool_call_id] ?? 'unknown';
                 parts.push({
                     functionResponse: {
-                        ...(/^gemini-4/.test(model) ? { id: part.tool_call_id } : {}),
+                        ...(nativeVertex && isGemini4 ? { id: part.tool_call_id } : {}),
                         name: name,
                         response: { name: name, content: part.content },
                     },
@@ -570,7 +571,7 @@ export function convertGooglePrompt(messages, model, useSysPrompt, names, { nati
                 part.tool_calls.forEach((toolCall) => {
                     parts.push({
                         functionCall: {
-                            ...(/^gemini-4/.test(model) ? { id: toolCall.id } : {}),
+                            ...(nativeVertex && isGemini4 ? { id: toolCall.id } : {}),
                             name: toolCall.function.name,
                             args: tryParse(toolCall.function.arguments) ?? toolCall.function.arguments,
                         },
@@ -594,8 +595,24 @@ export function convertGooglePrompt(messages, model, useSysPrompt, names, { nati
         });
 
         // https://ai.google.dev/gemini-api/docs/gemini-3#migrating_from_other_models
-        // Inject stored thought signatures, or fall back to bypass magic for Gemini 3
-        if (/gemini-[34]/.test(model) || /gemini-2\.5/.test(model)) {
+        // Inject stored thought signatures, or fall back to bypass magic for Gemini 3 / Gemini 4
+        if (isGemini4) {
+            const skipSignatureMagic = 'skip_thought_signature_validator';
+            const textSignature = nativeVertex && storedVertex ? null : message.signature;
+            if (!nativeParts) {
+                if (enableThoughtSignatures && message.role === 'model' && textSignature) {
+                    const signedPart = parts.findLast(part => typeof part.text === 'string');
+                    if (signedPart) {
+                        signedPart.thoughtSignature = textSignature;
+                    }
+                }
+                parts.forEach((part) => {
+                    if (part.functionCall && !part.thoughtSignature) {
+                        part.thoughtSignature = skipSignatureMagic;
+                    }
+                });
+            }
+        } else if (/gemini-3/.test(model) || /gemini-2\.5/.test(model)) {
             const skipSignatureMagic = 'skip_thought_signature_validator';
             const textSignature = nativeVertex && storedVertex ? null : message.signature;
 
@@ -603,7 +620,7 @@ export function convertGooglePrompt(messages, model, useSysPrompt, names, { nati
                 if (nativeParts) return;
                 if (enableThoughtSignatures && textSignature && typeof part.text === 'string') {
                     part.thoughtSignature = textSignature;
-                } else if (/gemini-[34]/.test(model)) {
+                } else if (/gemini-3/.test(model)) {
                     // Gemini 3: Fall back to bypass magic for function calls (mandatory) and images
                     if (part.functionCall && !part.thoughtSignature) {
                         part.thoughtSignature = skipSignatureMagic;
@@ -621,17 +638,19 @@ export function convertGooglePrompt(messages, model, useSysPrompt, names, { nati
         // merge consecutive messages with the same role
         if (index > 0 && message.role === contents[contents.length - 1].role) {
             parts.forEach((part) => {
-                if (part.thoughtSignature) { contents[contents.length - 1].parts.push(part); return; }
-                if (part.text && !part.thoughtSignature) {
-                    const textPart = contents[contents.length - 1].parts.find(p => typeof p.text === 'string' && !p.thoughtSignature);
-                    if (textPart) {
-                        textPart.text += '\n\n' + part.text;
+                const targetParts = contents[contents.length - 1].parts;
+                const isStructuredOrSigned = Boolean(part.inlineData || part.functionCall || part.functionResponse || part.thoughtSignature || part.thought || part.mediaResolution);
+                if (isStructuredOrSigned) {
+                    targetParts.push(part);
+                } else if (part.text) {
+                    const lastPart = targetParts[targetParts.length - 1];
+                    const canMergeText = lastPart && typeof lastPart.text === 'string'
+                        && !(lastPart.inlineData || lastPart.functionCall || lastPart.functionResponse || lastPart.thoughtSignature || lastPart.thought || lastPart.mediaResolution);
+                    if (canMergeText) {
+                        lastPart.text += '\n\n' + part.text;
                     } else {
-                        contents[contents.length - 1].parts.push(part);
+                        targetParts.push(part);
                     }
-                }
-                if (part.inlineData || part.functionCall || part.functionResponse || part.thoughtSignature || part.mediaResolution) {
-                    contents[contents.length - 1].parts.push(part);
                 }
             });
         } else {
@@ -1146,6 +1165,10 @@ export function cachingSystemPromptForOpenRouter(messages, ttl = undefined) {
  * @returns {number|string|null} Budget tokens, effort string, or null
  */
 export function calculateClaudeBudgetTokens(maxTokens, reasoningEffort, stream, isAdaptiveModel) {
+    if (!reasoningEffort) {
+        return null;
+    }
+
     // Adaptive thinking for Opus 4.6+: return effort string (like Gemini 3)
     if (isAdaptiveModel) {
         switch (reasoningEffort) {
@@ -1286,9 +1309,12 @@ export function calculateGoogleBudgetTokens(maxTokens, reasoningEffort, model) {
         return budgetTokens;
     }
 
-    function getGemini3FlashBudget() {
+    function getGeminiThinkingLevel() {
         // https://ai.google.dev/gemini-api/docs/models/gemini-3.7-flash
-        const noMinimalThinking = /gemini-3\.[78]-flash/.test(model);
+        const isHelium = /^gemini-helium(?:-|$)/.test(model);
+        const isGemini4 = /^gemini-4(?:-|$)/.test(model);
+        const supportsXHigh = isHelium || /^gemini-4-(?:hydrogen|neon)(?:-|$)/.test(model);
+        const noMinimalThinking = isGemini4 || /gemini-3\.[78]-flash/.test(model);
         switch (reasoningEffort) {
             case REASONING_EFFORT.auto:
                 return null;
@@ -1301,7 +1327,7 @@ export function calculateGoogleBudgetTokens(maxTokens, reasoningEffort, model) {
             case REASONING_EFFORT.high:
                 return 'high';
             case REASONING_EFFORT.max:
-                return 'high';
+                return supportsXHigh ? 'xhigh' : 'high';
         }
 
         return null;
@@ -1330,8 +1356,8 @@ export function calculateGoogleBudgetTokens(maxTokens, reasoningEffort, model) {
         return getGemini3ProBudget();
     }
 
-    if (/gemini-3[.\d]*-flash/.test(model)) {
-        return getGemini3FlashBudget();
+    if (/^gemini-(?:4|helium)(?:-|$)/.test(model) || /gemini-3[.\d]*-flash/.test(model)) {
+        return getGeminiThinkingLevel();
     }
 
     if (/flash-lite/.test(model)) {
