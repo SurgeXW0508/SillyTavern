@@ -2768,9 +2768,11 @@ async function displayWorldEntries(name, data, navigation = navigation_option.no
         });
 
         if (updated > 0) {
-            toastr.info(t`Updated ${updated} Order values`, t`Apply Current Sorting`);
-            await saveWorldInfo(name, data, true);
-            updateEditor(navigation_option.previous);
+            const saved = await saveWorldInfo(name, data, true);
+            if (saved) {
+                toastr.info(t`Updated ${updated} Order values`, t`Apply Current Sorting`);
+                updateEditor(navigation_option.previous);
+            }
         } else {
             toastr.info(t`All values up to date`, t`Apply Current Sorting`);
         }
@@ -2794,10 +2796,32 @@ async function displayWorldEntries(name, data, navigation = navigation_option.no
         const finalName = await Popup.show.input('Create a new World Info?', 'Enter a name for the new file:', tempName);
 
         if (finalName) {
-            await saveWorldInfo(finalName, data, true);
+            const sanitizedFinalName = await getSanitizedFilename(finalName);
+            if (!sanitizedFinalName) {
+                toastr.warning(t`Invalid World Info name.`, t`Duplicate World Info`);
+                return;
+            }
+            const existingTarget = world_names.find(x => equalsIgnoreCaseAndAccents(x, sanitizedFinalName));
+            const allowed = await checkOverwriteExistingData('World Info', world_names, sanitizedFinalName, { interactive: true, actionName: 'Duplicate' });
+            if (!allowed) {
+                return;
+            }
+
+            const saved = await saveWorldInfo(sanitizedFinalName, data, true);
+            if (!saved) {
+                return;
+            }
+
+            if (existingTarget && existingTarget !== sanitizedFinalName) {
+                const deletedVariant = await deleteWorldInfo(existingTarget);
+                if (!deletedVariant) {
+                    toastr.warning(t`Saved duplicate World Info as "${sanitizedFinalName}", but failed to remove previous variant "${existingTarget}". Both copies were kept.`);
+                }
+            }
+
             await updateWorldInfoList();
 
-            const selectedIndex = world_names.indexOf(finalName);
+            const selectedIndex = world_names.indexOf(sanitizedFinalName);
             if (selectedIndex !== -1) {
                 $('#world_editor_select').val(selectedIndex).trigger('change');
             } else {
@@ -4607,39 +4631,63 @@ async function renameWorldInfo(name, data) {
         console.debug('World info rename cancelled');
         return;
     }
-    if (equalsIgnoreCaseAndAccents(oldName, newName)) {
-        toastr.warning(t`Name not accepted, as it is the same as before (ignoring case and accents).`, t`Rename World Info`);
+
+    const sanitizedOldName = await getSanitizedFilename(oldName);
+    const sanitizedNewName = await getSanitizedFilename(newName);
+    if (!sanitizedNewName) {
+        toastr.warning(t`Invalid World Info name.`, t`Rename World Info`);
+        return;
+    }
+
+    if (equalsIgnoreCaseAndAccents(oldName, newName) || equalsIgnoreCaseAndAccents(sanitizedOldName, sanitizedNewName)) {
+        toastr.warning(t`Name not accepted, as it resolves to the same file as before (ignoring case, accents, or stripped characters).`, t`Rename World Info`);
+        return;
+    }
+
+    const existingTarget = world_names.find(x => equalsIgnoreCaseAndAccents(x, sanitizedNewName));
+    const allowed = await checkOverwriteExistingData('World Info', world_names, sanitizedNewName, { interactive: true, actionName: 'Rename' });
+    if (!allowed) {
         return;
     }
 
     const entryPreviouslySelected = selected_world_info.findIndex((e) => e === oldName);
     const retargetPersonaLore = power_user.persona_description_lorebook === oldName;
 
-    const savedNew = await saveWorldInfo(newName, data, true);
+    const savedNew = await saveWorldInfo(sanitizedNewName, data, true);
     if (!savedNew) {
-        toastr.error(t`Rename aborted because saving "${newName}" failed. Original "${oldName}" was kept.`, t`Rename World Info`);
+        toastr.error(t`Rename aborted because saving "${sanitizedNewName}" failed. Original "${oldName}" was kept.`, t`Rename World Info`);
         return;
+    }
+
+    if (existingTarget && existingTarget !== sanitizedNewName && existingTarget !== oldName) {
+        const deletedVariant = await deleteWorldInfo(existingTarget);
+        if (!deletedVariant) {
+            toastr.warning(
+                t`Saved renamed World Info as "${sanitizedNewName}", but deleting overwritten variant "${existingTarget}" failed. Both copies were kept to prevent data loss.`,
+                t`Rename World Info`,
+            );
+        }
     }
 
     const deletedOld = await deleteWorldInfo(oldName);
     if (!deletedOld) {
         await updateWorldInfoList();
         toastr.warning(
-            t`Saved renamed World Info as "${newName}", but deleting "${oldName}" failed. Both copies were kept to prevent data loss.`,
+            t`Saved renamed World Info as "${sanitizedNewName}", but deleting "${oldName}" failed. Both copies were kept to prevent data loss.`,
             t`Rename World Info`,
         );
         return;
     }
 
-    await updateWorldInfoLinks(oldName, newName, { retargetPersonaLore });
+    await updateWorldInfoLinks(oldName, sanitizedNewName, { retargetPersonaLore });
 
     if (entryPreviouslySelected !== -1) {
-        const wiElement = getWIElement(newName);
+        const wiElement = getWIElement(sanitizedNewName);
         wiElement.prop('selected', true);
         $('#world_info').trigger('change');
     }
 
-    const selectedIndex = world_names.indexOf(newName);
+    const selectedIndex = world_names.indexOf(sanitizedNewName);
     if (selectedIndex !== -1) {
         $('#world_editor_select').val(selectedIndex).trigger('change');
     }
@@ -4880,19 +4928,32 @@ export async function createNewWorldInfo(worldName, { interactive = false } = {}
     }
 
     const sanitizedWorldName = await getSanitizedFilename(worldName);
+    if (!sanitizedWorldName) {
+        toastr.warning(t`Invalid World Info name.`, t`Create World Info`);
+        return false;
+    }
 
-    const allowed = await checkOverwriteExistingData('World Info', world_names, sanitizedWorldName, { interactive: interactive, actionName: 'Create', deleteAction: (existingName) => deleteWorldInfo(existingName) });
+    const existingTarget = world_names.find(x => equalsIgnoreCaseAndAccents(x, sanitizedWorldName));
+    const allowed = await checkOverwriteExistingData('World Info', world_names, sanitizedWorldName, { interactive: interactive, actionName: 'Create' });
     if (!allowed) {
         return false;
     }
 
-    const saved = await saveWorldInfo(worldName, worldInfoTemplate, true);
+    const saved = await saveWorldInfo(sanitizedWorldName, worldInfoTemplate, true);
     if (!saved) {
         return false;
     }
+
+    if (existingTarget && existingTarget !== sanitizedWorldName) {
+        const deletedVariant = await deleteWorldInfo(existingTarget);
+        if (!deletedVariant) {
+            toastr.warning(t`Created World Info "${sanitizedWorldName}", but failed to remove previous variant "${existingTarget}". Both copies were kept.`);
+        }
+    }
+
     await updateWorldInfoList();
 
-    const selectedIndex = world_names.indexOf(worldName);
+    const selectedIndex = world_names.indexOf(sanitizedWorldName);
     if (selectedIndex !== -1) {
         $('#world_editor_select').val(selectedIndex).trigger('change');
     } else {
@@ -6222,7 +6283,12 @@ export async function importEmbeddedWorldInfo(skipPopup = false) {
         return;
     }
 
-    const bookName = characters[chid]?.data?.character_book?.name || `${characters[chid]?.name}'s Lorebook`;
+    const rawBookName = characters[chid]?.data?.character_book?.name || `${characters[chid]?.name}'s Lorebook`;
+    const bookName = await getSanitizedFilename(rawBookName);
+    if (!bookName) {
+        toastr.warning(t`Invalid World Info name.`, t`Import World Info`);
+        return;
+    }
 
     if (!skipPopup) {
         const confirmation = await Popup.show.confirm(t`Are you sure you want to import '${escapeHtml(bookName)}'?`, world_names.includes(bookName) ? t`It will overwrite the World/Lorebook with the same name.` : '');
@@ -6379,7 +6445,12 @@ export async function importWorldInfo(file) {
 
     const worldName = file.name.substr(0, file.name.lastIndexOf('.'));
     const sanitizedWorldName = await getSanitizedFilename(worldName);
-    const allowed = await checkOverwriteExistingData('World Info', world_names, sanitizedWorldName, { interactive: true, actionName: 'Import', deleteAction: (existingName) => deleteWorldInfo(existingName) });
+    if (!sanitizedWorldName) {
+        toastr.error(t`Invalid World Info file name: ${file.name}`);
+        return false;
+    }
+    const existingTarget = world_names.find(x => equalsIgnoreCaseAndAccents(x, sanitizedWorldName));
+    const allowed = await checkOverwriteExistingData('World Info', world_names, sanitizedWorldName, { interactive: true, actionName: 'Import' });
     if (!allowed) {
         return false;
     }
@@ -6399,6 +6470,16 @@ export async function importWorldInfo(file) {
         const data = await result.json();
 
         if (data.name) {
+            worldInfoPersistence.cancelPending(data.name);
+            worldInfoCache.delete(data.name);
+
+            if (existingTarget && existingTarget !== data.name) {
+                const deletedVariant = await deleteWorldInfo(existingTarget);
+                if (!deletedVariant) {
+                    toastr.warning(t`Imported World Info "${data.name}", but failed to remove previous variant "${existingTarget}". Both copies were kept.`);
+                }
+            }
+
             await updateWorldInfoList();
 
             const newIndex = world_names.indexOf(data.name);
@@ -6501,61 +6582,87 @@ export async function moveWorldInfoEntry(sourceName, targetName, uid, { deleteOr
     const entryUidString = String(uid);
 
     try {
-        const sourceData = await loadWorldInfo(sourceName);
-        const targetData = await loadWorldInfo(targetName);
-
-        if (!sourceData || !sourceData.entries) {
+        const initialSourceData = await loadWorldInfo(sourceName);
+        if (!initialSourceData || !initialSourceData.entries) {
             toastr.error(t`Failed to load data for source lorebook '${sourceName}'.`);
             console.error(`[WI Move] Could not load source data for '${sourceName}'.`);
             return false;
         }
-        if (!targetData || !targetData.entries) {
-            toastr.error(t`Failed to load data for target lorebook '${targetName}'.`);
-            console.error(`[WI Move] Could not load target data for '${targetName}'.`);
-            return false;
-        }
 
-        if (!sourceData.entries[entryUidString]) {
+        const initialEntry = initialSourceData.entries[entryUidString];
+        if (!initialEntry) {
             toastr.error(t`Entry not found in source lorebook '${sourceName}'.`);
             console.error(`[WI Move] Entry UID ${entryUidString} not found in '${sourceName}'.`);
             return false;
         }
 
-        const entryToMove = structuredClone(sourceData.entries[entryUidString]);
+        const entryToMove = structuredClone(initialEntry);
+        const originalEntryJson = JSON.stringify(initialEntry);
 
-        const newUid = getFreeWorldEntryUid(targetData);
-        if (newUid === null) {
-            console.error(`[WI Move] Failed to get a free UID in '${targetName}'.`);
-            return false;
-        }
+        const targetResult = await worldInfoPersistence.runSerialized(targetName, async ({ commitSave }) => {
+            const targetData = await loadWorldInfo(targetName);
+            if (!targetData || !targetData.entries) {
+                return { ok: false, reason: 'load_failed' };
+            }
 
-        entryToMove.uid = newUid;
-        // Place the entry at the end of the target lorebook
-        const maxDisplayIndex = Object.values(targetData.entries).reduce((max, entry) => Math.max(max, entry.displayIndex ?? -1), -1);
-        entryToMove.displayIndex = maxDisplayIndex + 1;
+            const newUid = getFreeWorldEntryUid(targetData);
+            if (newUid === null) {
+                return { ok: false, reason: 'no_uid' };
+            }
 
-        targetData.entries[newUid] = entryToMove;
+            const clonedEntry = structuredClone(entryToMove);
+            clonedEntry.uid = newUid;
+            // Place the entry at the end of the target lorebook
+            const maxDisplayIndex = Object.values(targetData.entries).reduce((max, entry) => Math.max(max, entry.displayIndex ?? -1), -1);
+            clonedEntry.displayIndex = maxDisplayIndex + 1;
+            targetData.entries[newUid] = clonedEntry;
 
-        const targetSaved = await saveWorldInfo(targetName, targetData, true);
-        if (!targetSaved) {
-            delete targetData.entries[newUid];
-            toastr.error(deleteOriginal
-                ? t`Failed to save target lorebook '${targetName}'. Original entry in '${sourceName}' was kept.`
-                : t`Failed to save copied entry to '${targetName}'.`);
+            const saved = await commitSave(targetData);
+            if (!saved) {
+                delete targetData.entries[newUid];
+                return { ok: false, reason: 'save_failed' };
+            }
+            return { ok: true };
+        });
+
+        if (!targetResult.ok) {
+            if (targetResult.reason === 'load_failed') {
+                toastr.error(t`Failed to load data for target lorebook '${targetName}'.`);
+                console.error(`[WI Move] Could not load target data for '${targetName}'.`);
+            } else if (targetResult.reason === 'no_uid') {
+                console.error(`[WI Move] Failed to get a free UID in '${targetName}'.`);
+            } else {
+                toastr.error(deleteOriginal
+                    ? t`Failed to save target lorebook '${targetName}'. Original entry in '${sourceName}' was kept.`
+                    : t`Failed to save copied entry to '${targetName}'.`);
+            }
             return false;
         }
         console.debug(`[WI Move] Saved target lorebook '${targetName}'.`);
 
         if (deleteOriginal) {
-            delete sourceData.entries[entryUidString];
-            // Remove from originalData if it exists
-            deleteWIOriginalDataValue(sourceData, entryUidString);
-            // TODO: setWIOriginalDataValue
-            console.debug(`[WI Move] Removed entry UID ${entryUidString} from source '${sourceName}'.`);
+            const sourceResult = await worldInfoPersistence.runSerialized(sourceName, async ({ commitSave }) => {
+                const latestSourceData = await loadWorldInfo(sourceName);
+                const latestEntry = latestSourceData?.entries?.[entryUidString];
+                if (!latestEntry || JSON.stringify(latestEntry) !== originalEntryJson) {
+                    return { ok: false, reason: 'conflict' };
+                }
 
-            const sourceSaved = await saveWorldInfo(sourceName, sourceData, true);
-            if (!sourceSaved) {
-                toastr.warning(t`Entry was saved to '${targetName}', but removing the original from '${sourceName}' failed. Both copies were kept to prevent data loss.`);
+                delete latestSourceData.entries[entryUidString];
+                // Remove from originalData if it exists
+                deleteWIOriginalDataValue(latestSourceData, entryUidString);
+                console.debug(`[WI Move] Removed entry UID ${entryUidString} from source '${sourceName}'.`);
+
+                const saved = await commitSave(latestSourceData);
+                return saved ? { ok: true } : { ok: false, reason: 'save_failed' };
+            });
+
+            if (!sourceResult.ok) {
+                if (sourceResult.reason === 'conflict') {
+                    toastr.warning(t`Entry was saved to '${targetName}', but the original entry in '${sourceName}' changed during the move. Both copies were kept to prevent data loss.`);
+                } else {
+                    toastr.warning(t`Entry was saved to '${targetName}', but removing the original from '${sourceName}' failed. Both copies were kept to prevent data loss.`);
+                }
                 return false;
             }
             console.debug(`[WI Move] Saved source lorebook '${sourceName}'.`);

@@ -4527,7 +4527,18 @@ function canContinueMessage() {
  * @param {boolean} dryRun Whether to actually generate a message or just assemble the prompt
  * @returns {Promise<any>} Returns a promise that resolves when the text is done generating.
  */
-export async function Generate(type, { automatic_trigger, force_name2, quiet_prompt, quietToLoud, skipWIAN, force_chid, signal, quietImage, quietName, jsonSchema = null, depth = 0 } = {}, dryRun = false) {
+export async function Generate(type, options = {}, dryRun = false) {
+    const dryRunAnState = dryRun ? { original: null, injectedValue: null, applied: false } : null;
+    try {
+        return await runGenerate(type, options, dryRun, dryRunAnState);
+    } finally {
+        if (dryRunAnState?.applied && dryRunAnState.original && extension_prompts[NOTE_MODULE_NAME]?.value === dryRunAnState.injectedValue) {
+            extension_prompts[NOTE_MODULE_NAME] = dryRunAnState.original;
+        }
+    }
+}
+
+async function runGenerate(type, { automatic_trigger, force_name2, quiet_prompt, quietToLoud, skipWIAN, force_chid, signal, quietImage, quietName, jsonSchema = null, depth = 0 } = {}, dryRun = false, dryRunAnState = null) {
     console.log('Generate entered');
     setGenerationProgress(0);
     generation_started = new Date();
@@ -4879,9 +4890,9 @@ export async function Generate(type, { automatic_trigger, force_name2, quiet_pro
 
     // Set non-WI AN
     setFloatingPrompt();
-    const dryRunOriginalAN = dryRun && extension_prompts[NOTE_MODULE_NAME]
-        ? { ...extension_prompts[NOTE_MODULE_NAME] }
-        : null;
+    if (dryRunAnState && extension_prompts[NOTE_MODULE_NAME]) {
+        dryRunAnState.original = { ...extension_prompts[NOTE_MODULE_NAME] };
+    }
 
     // Add WI to prompt (and also inject WI to AN value via hijack)
     // Make quiet prompt available for WIAN
@@ -4902,6 +4913,10 @@ export async function Generate(type, { automatic_trigger, force_name2, quiet_pro
         const originalAN = extension_prompts[NOTE_MODULE_NAME]?.value ?? '';
         const ANWithWI = `${anBefore.join('\n')}\n${originalAN}\n${anAfter.join('\n')}`.replace(/(^\n)|(\n$)/g, '');
         setExtensionPrompt(NOTE_MODULE_NAME, ANWithWI, chat_metadata[metadata_keys.position], chat_metadata[metadata_keys.depth], extension_settings.note.allowWIScan, chat_metadata[metadata_keys.role]);
+        if (dryRunAnState) {
+            dryRunAnState.applied = true;
+            dryRunAnState.injectedValue = extension_prompts[NOTE_MODULE_NAME]?.value ?? null;
+        }
     }
     setExtensionPrompt(inject_ids.QUIET_PROMPT, '', extension_prompt_types.IN_PROMPT, 0, true);
 
@@ -4952,6 +4967,13 @@ export async function Generate(type, { automatic_trigger, force_name2, quiet_pro
 
     // Add persona description to prompt
     addPersonaDescriptionExtensionPrompt();
+    if (dryRunAnState?.original) {
+        const afterPersonaValue = extension_prompts[NOTE_MODULE_NAME]?.value ?? null;
+        if (afterPersonaValue !== dryRunAnState.original.value) {
+            dryRunAnState.applied = true;
+            dryRunAnState.injectedValue = afterPersonaValue;
+        }
+    }
 
     // Prepare the system prompt for Text Completion APIs
     if (main_api !== 'openai') {
@@ -5588,9 +5610,6 @@ export async function Generate(type, { automatic_trigger, force_name2, quiet_pro
     await eventSource.emit(event_types.GENERATE_AFTER_DATA, generate_data, dryRun);
 
     if (dryRun) {
-        if (dryRunOriginalAN) {
-            extension_prompts[NOTE_MODULE_NAME] = dryRunOriginalAN;
-        }
         return Promise.resolve();
     }
 

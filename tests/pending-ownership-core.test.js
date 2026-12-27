@@ -2037,6 +2037,61 @@ describe('Pending Ownership Core Fixes (WP-2)', () => {
         expect(cache.has('BookDeleteRace')).toBe(false);
         expect(persistence.getActiveBookCount()).toBe(0);
 
+        // A3 (P0-1): Immediate save queued behind slow write must NOT be swallowed/spoofed by a later debounced edit.
+        const savedOrder = [];
+        let releaseSlowMoveTarget;
+        let slowMoveTargetStarted;
+        const slowMoveTargetPromise = new Promise(r => { slowMoveTargetStarted = r; });
+        const p01 = createWorldInfoPersistence({
+            debounceMs: 25,
+            onCacheSet: (name, data) => cache.set(name, data),
+            onCacheDelete: (name) => cache.delete(name),
+            onSave: async (name, data) => {
+                savedOrder.push(data.tag);
+                if (data.tag === 'slow-v1') {
+                    slowMoveTargetStarted();
+                    await new Promise(r => { releaseSlowMoveTarget = r; });
+                }
+                disk.set(name, data);
+                return true;
+            },
+        });
+        const slowP = p01.save('BookP01', { tag: 'slow-v1' }, { immediately: true });
+        await slowMoveTargetPromise;
+        const immP = p01.save('BookP01', { tag: 'explicit-immediate' }, { immediately: true });
+        await p01.save('BookP01', { tag: 'debounced-edit' }, { immediately: false });
+        releaseSlowMoveTarget();
+        expect(await slowP).toBe(true);
+        expect(await immP).toBe(true);
+        await new Promise(r => setTimeout(r, 60));
+        expect(savedOrder).toContain('explicit-immediate');
+        expect(savedOrder.indexOf('slow-v1')).toBeLessThan(savedOrder.indexOf('explicit-immediate'));
+        expect(p01.getActiveBookCount()).toBe(0);
+
+        // A4 (P1-1): Re-entrant immediate save triggered inside WORLDINFO_UPDATED listener must NOT deadlock.
+        let reenteredSaved = false;
+        const reenterDisk = new Map();
+        const p11 = createWorldInfoPersistence({
+            debounceMs: 20,
+            onSave: async (name, data) => {
+                reenterDisk.set(name, data);
+                return true;
+            },
+            onSaveSuccess: async (name, data) => {
+                if (data.version === 1) {
+                    reenteredSaved = await p11.save(name, { version: 2 }, { immediately: true });
+                }
+            },
+        });
+        const reenterResult = await Promise.race([
+            p11.save('BookReenter', { version: 1 }, { immediately: true }),
+            new Promise((_, reject) => setTimeout(() => reject(new Error('Deadlock on re-entrant save')), 1000)),
+        ]);
+        expect(reenterResult).toBe(true);
+        expect(reenteredSaved).toBe(true);
+        expect(reenterDisk.get('BookReenter').version).toBe(2);
+        expect(p11.getActiveBookCount()).toBe(0);
+
         // --- Part B: world-info.js business operations (load, debounced isolation, rename, move, copy, create, delete) ---
         const migrateCode = extractJsFunction(wiSource, 'function migrateWorldInfoData(');
         const loadCode = extractJsFunction(wiSource, 'export async function loadWorldInfo(');
@@ -2061,6 +2116,9 @@ describe('Pending Ownership Core Fixes (WP-2)', () => {
         let failEditBook = null;
         let failDeleteBook = null;
         let renamePopupTarget = 'BookD';
+        let overwriteConfirmResult = true;
+        const overwriteCalls = [];
+        let slowEditHook = null;
 
         const vmModule = await import('node:vm');
         const worldInfoCache = new Map();
@@ -2098,8 +2156,13 @@ describe('Pending Ownership Core Fixes (WP-2)', () => {
                 : String(strings),
             Popup: { show: { input: async () => renamePopupTarget } },
             equalsIgnoreCaseAndAccents: (a, b) => a.toLowerCase() === b.toLowerCase(),
-            getSanitizedFilename: async (n) => n,
-            checkOverwriteExistingData: async () => true,
+            getSanitizedFilename: async (n) => String(n).replace(/[<>:"/\\|?*]/g, '').trim(),
+            checkOverwriteExistingData: async (_type, existingNames, name, opts) => {
+                overwriteCalls.push({ name, opts });
+                const exists = existingNames.some(x => x.toLowerCase() === name.toLowerCase());
+                if (!exists) return true;
+                return overwriteConfirmResult;
+            },
             updateWorldInfoList: async () => { context.world_names = Array.from(wiDisk.keys()); },
             updateWorldInfoLinks: async () => {},
             getWIElement: () => ({ prop: () => {} }),
@@ -2121,6 +2184,9 @@ describe('Pending Ownership Core Fixes (WP-2)', () => {
                     return { ok: true, status: 200, json: async () => structuredClone(wiDisk.get(body.name)) };
                 }
                 if (url === '/api/worldinfo/edit') {
+                    if (slowEditHook) {
+                        await slowEditHook(body);
+                    }
                     edits.push(body.name);
                     if (body.name === failEditBook) return { ok: false, status: 500 };
                     wiDisk.set(body.name, structuredClone(body.data));
@@ -2204,6 +2270,109 @@ describe('Pending Ownership Core Fixes (WP-2)', () => {
         expect(await context.wi.deleteWorldInfo('BookC')).toBe(false);
         expect(wiDisk.has('BookC')).toBe(true);
         expect(worldInfoCache.has('BookC')).toBe(true);
+
+        // B8 (P0-3): Rename TestP -> TestP? (same sanitized file) must reject without writing or deleting.
+        failDeleteBook = null;
+        wiDisk.set('TestP', { entries: { 0: { uid: 0, content: 'keep' } } });
+        context.world_names.push('TestP');
+        edits.length = 0;
+        deletes.length = 0;
+        renamePopupTarget = 'TestP?';
+        await context.wi.renameWorldInfo('TestP', wiDisk.get('TestP'));
+        expect(edits).toEqual([]);
+        expect(deletes).toEqual([]);
+        expect(wiDisk.has('TestP')).toBe(true);
+
+        // B9 (P0-3): Rename to existing book asks overwrite confirmation; cancel preserves both; create overwrite 500 preserves old book.
+        overwriteConfirmResult = false;
+        renamePopupTarget = 'BookC';
+        await context.wi.renameWorldInfo('TestP', wiDisk.get('TestP'));
+        expect(edits).toEqual([]);
+        expect(deletes).toEqual([]);
+        expect(wiDisk.has('TestP')).toBe(true);
+        expect(wiDisk.has('BookC')).toBe(true);
+
+        overwriteConfirmResult = true;
+        overwriteCalls.length = 0;
+        failEditBook = 'TestP';
+        expect(await context.wi.createNewWorldInfo('TestP', { interactive: true })).toBe(false);
+        expect(overwriteCalls[0].opts.deleteAction).toBeUndefined();
+        expect(wiDisk.get('TestP').entries[0].content).toBe('keep');
+
+        // B10 (P0-1 & P0-2): Move while target book has slow save + concurrent debounced edit on target + concurrent new entry on source
+        // -> BOTH target's concurrent edit + moved entry AND source's new entry survive on disk!
+        failEditBook = null;
+        wiDisk.set('MoveSrc2', { entries: { 0: { uid: 0, comment: 'Moved', content: 'MOVED_DATA' } } });
+        wiDisk.set('MoveDst2', { entries: {} });
+        context.world_names.push('MoveSrc2', 'MoveDst2');
+        worldInfoCache.delete('MoveSrc2');
+        worldInfoCache.delete('MoveDst2');
+
+        let releaseSlowDst;
+        let dstSlowStarted;
+        let slowedDstOnce = false;
+        const dstSlowPromise = new Promise(r => { dstSlowStarted = r; });
+        slowEditHook = async (body) => {
+            if (!slowedDstOnce && body.name === 'MoveDst2' && body.data?.entries?.['5']?.content === 'SLOW_INIT') {
+                slowedDstOnce = true;
+                dstSlowStarted();
+                await new Promise(r => { releaseSlowDst = r; });
+            }
+        };
+
+        const slowDstSave = context.wi.saveWorldInfo('MoveDst2', { entries: { 5: { uid: 5, content: 'SLOW_INIT' } } }, true);
+        await dstSlowPromise;
+
+        const movePromise = context.wi.moveWorldInfoEntry('MoveSrc2', 'MoveDst2', 0, { deleteOriginal: true });
+        // Concurrent debounced edit on target while move waits
+        await context.wi.saveWorldInfo('MoveDst2', {
+            entries: {
+                5: { uid: 5, content: 'SLOW_INIT' },
+                6: { uid: 6, content: 'CONCURRENT_TARGET_EDIT' },
+            },
+        }, false);
+        // Concurrent new entry added to source while move waits on target
+        const srcLive = await context.wi.loadWorldInfo('MoveSrc2');
+        srcLive.entries[1] = { uid: 1, comment: 'NewOnSrc', content: 'NEW_SOURCE_ENTRY' };
+        expect(await context.wi.saveWorldInfo('MoveSrc2', srcLive, true)).toBe(true);
+
+        releaseSlowDst();
+        expect(await slowDstSave).toBe(true);
+        expect(await movePromise).toBe(true);
+        await new Promise(r => setTimeout(r, 60));
+
+        const finalDstContents = Object.values(wiDisk.get('MoveDst2').entries).map(e => e.content).sort();
+        const finalSrcContents = Object.values(wiDisk.get('MoveSrc2').entries).map(e => e.content).sort();
+        expect(finalDstContents).toEqual(['CONCURRENT_TARGET_EDIT', 'MOVED_DATA', 'SLOW_INIT']);
+        expect(finalSrcContents).toEqual(['NEW_SOURCE_ENTRY']);
+        slowEditHook = null;
+
+        // B11 (P0-2 conflict): If the moved entry itself changed in source while waiting on target, abort deleting source and keep both copies.
+        wiDisk.set('MoveSrc3', { entries: { 0: { uid: 0, comment: 'Orig', content: 'V1_TEXT' } } });
+        wiDisk.set('MoveDst3', { entries: {} });
+        context.world_names.push('MoveSrc3', 'MoveDst3');
+        worldInfoCache.delete('MoveSrc3');
+        worldInfoCache.delete('MoveDst3');
+
+        let releaseSlowDst3;
+        let dst3Started;
+        const dst3StartedP = new Promise(r => { dst3Started = r; });
+        slowEditHook = async (body) => {
+            if (body.name === 'MoveDst3' && body.data?.entries?.['0']?.content === 'V1_TEXT') {
+                dst3Started();
+                await new Promise(r => { releaseSlowDst3 = r; });
+            }
+        };
+        const conflictMoveP = context.wi.moveWorldInfoEntry('MoveSrc3', 'MoveDst3', 0, { deleteOriginal: true });
+        await dst3StartedP;
+        const src3Mut = await context.wi.loadWorldInfo('MoveSrc3');
+        src3Mut.entries[0].content = 'EDITED_WHILE_MOVING';
+        await context.wi.saveWorldInfo('MoveSrc3', src3Mut, true);
+        releaseSlowDst3();
+        expect(await conflictMoveP).toBe(false);
+        expect(wiDisk.get('MoveSrc3').entries[0].content).toBe('EDITED_WHILE_MOVING');
+        expect(wiDisk.get('MoveDst3').entries[0].content).toBe('V1_TEXT');
+        slowEditHook = null;
     });
 
     test('R3: expired chat save locks block late branch/checkpoint writes, stale compression sends, stale editGroup, and A->B->A reload hijacks', async () => {
