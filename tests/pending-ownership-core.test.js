@@ -2098,6 +2098,7 @@ describe('Pending Ownership Core Fixes (WP-2)', () => {
         const saveInternalCode = extractJsFunction(wiSource, 'async function _save(');
         const saveCode = extractJsFunction(wiSource, 'export async function saveWorldInfo(');
         const renameCode = extractJsFunction(wiSource, 'async function renameWorldInfo(');
+        const resolveTargetCode = extractJsFunction(wiSource, 'async function resolveWorldInfoWriteTarget(');
         const deleteCode = extractJsFunction(wiSource, 'export async function deleteWorldInfo(');
         const createCode = extractJsFunction(wiSource, 'export async function createNewWorldInfo(');
         const moveCode = extractJsFunction(wiSource, 'export async function moveWorldInfoEntry(');
@@ -2173,7 +2174,14 @@ describe('Pending Ownership Core Fixes (WP-2)', () => {
             saveSettingsDebounced: () => {},
             saveCharacterDebounced: () => {},
             getOrCreatePersonaDescriptor: () => ({ lorebook: '' }),
-            $: () => ({ val: () => '', trigger: () => {}, toggleClass: () => {} }),
+            $: () => {
+                const chain = {
+                    val: () => chain,
+                    trigger: () => chain,
+                    toggleClass: () => chain,
+                };
+                return chain;
+            },
             getRequestHeaders: () => ({ 'Content-Type': 'application/json' }),
             migrateCharacterFilter,
             createWorldInfoPersistence,
@@ -2210,13 +2218,16 @@ describe('Pending Ownership Core Fixes (WP-2)', () => {
                     if (isLatest) worldInfoCache.delete(name);
                     toastr.error('save failed: ' + name);
                 },
+                onConflict: (name) => {
+                    toastr.warning('conflict: ' + name);
+                },
                 onCacheSet: (name, data) => worldInfoCache.set(name, data),
                 onCacheDelete: (name) => worldInfoCache.delete(name),
                 debounceMs: debounce_timeout.relaxed,
             });
         `;
         vmModule.runInContext(
-            `${migrateCode}\n${loadCode}\n${saveInternalCode}\n${persistenceSetup}\n${saveCode}\n${deleteCode}\n${renameCode}\n${createCode}\n${getFreeUidCode}\n${moveCode}\nglobalThis.wi = { loadWorldInfo, saveWorldInfo, deleteWorldInfo, renameWorldInfo, createNewWorldInfo, moveWorldInfoEntry, worldInfoCache };`,
+            `${migrateCode}\n${loadCode}\n${saveInternalCode}\n${persistenceSetup}\n${resolveTargetCode}\n${saveCode}\n${deleteCode}\n${renameCode}\n${createCode}\n${getFreeUidCode}\n${moveCode}\nglobalThis.wi = { loadWorldInfo, saveWorldInfo, deleteWorldInfo, renameWorldInfo, createNewWorldInfo, moveWorldInfoEntry, worldInfoCache };`,
             context,
         );
 
@@ -2373,6 +2384,67 @@ describe('Pending Ownership Core Fixes (WP-2)', () => {
         expect(wiDisk.get('MoveSrc3').entries[0].content).toBe('EDITED_WHILE_MOVING');
         expect(wiDisk.get('MoveDst3').entries[0].content).toBe('V1_TEXT');
         slowEditHook = null;
+
+        // B12 (P0-1 in-flight write conflict): While move's write to target is already in-flight,
+        // a concurrent save using an older pre-move snapshot must be rejected (false + conflict warning)
+        // instead of overwriting the moved entry on disk.
+        wiDisk.set('MoveSrc4', { entries: { 0: { uid: 0, comment: 'InFlightMove', content: 'MOVED_4' } } });
+        wiDisk.set('MoveDst4', { entries: { 0: { uid: 0, comment: 'Orig4', content: 'ORIG_4' } } });
+        context.world_names.push('MoveSrc4', 'MoveDst4');
+        worldInfoCache.delete('MoveSrc4');
+        worldInfoCache.delete('MoveDst4');
+
+        // Caller loads pre-move snapshot of target before move starts
+        const staleDst4 = structuredClone(await context.wi.loadWorldInfo('MoveDst4'));
+        const loadedStaleDst4 = await context.wi.loadWorldInfo('MoveDst4');
+
+        let releaseMove4Write;
+        let move4WriteStarted;
+        const move4WriteStartedP = new Promise(r => { move4WriteStarted = r; });
+        slowEditHook = async (body) => {
+            if (body.name === 'MoveDst4' && Object.values(body.data.entries).some(e => e.content === 'MOVED_4')) {
+                move4WriteStarted();
+                await new Promise(r => { releaseMove4Write = r; });
+            }
+        };
+
+        const move4P = context.wi.moveWorldInfoEntry('MoveSrc4', 'MoveDst4', 0, { deleteOriginal: true });
+        await move4WriteStartedP;
+
+        // While MoveDst4 HTTP save is in-flight, both stale loaded ref AND untagged literal snapshot are rejected!
+        loadedStaleDst4.entries[0].content = 'STALE_EDIT_OVERWRITE';
+        const staleEditDebouncedOk = await context.wi.saveWorldInfo('MoveDst4', loadedStaleDst4, false);
+        const staleLiteralImmediateOk = await context.wi.saveWorldInfo('MoveDst4', staleDst4, true);
+        expect(staleEditDebouncedOk).toBe(false);
+        expect(staleLiteralImmediateOk).toBe(false);
+
+        releaseMove4Write();
+        expect(await move4P).toBe(true);
+        await new Promise(r => setTimeout(r, 45));
+        // Even AFTER move finishes, the pre-move loadedStaleDst4 is still rejected!
+        expect(await context.wi.saveWorldInfo('MoveDst4', loadedStaleDst4, true)).toBe(false);
+        expect(Object.values(wiDisk.get('MoveDst4').entries).map(e => e.content).sort()).toEqual(['MOVED_4', 'ORIG_4']);
+        expect(Object.keys(wiDisk.get('MoveSrc4').entries)).toEqual([]);
+
+        // Reloading fresh target after move lets subsequent edits save normally!
+        slowEditHook = null;
+        const freshDst4 = await context.wi.loadWorldInfo('MoveDst4');
+        freshDst4.entries[9] = { uid: 9, content: 'FRESH_AFTER_MOVE' };
+        expect(await context.wi.saveWorldInfo('MoveDst4', freshDst4, true)).toBe(true);
+        expect(Object.values(wiDisk.get('MoveDst4').entries).map(e => e.content).sort()).toEqual(['FRESH_AFTER_MOVE', 'MOVED_4', 'ORIG_4']);
+
+        // B13 (P0-2 case-insensitive overwrite): Creating 'casebook' over existing 'CaseBook' reuses canonical
+        // 'CaseBook' and issues ZERO delete requests so case-insensitive filesystems never self-delete.
+        wiDisk.set('CaseBook', { entries: { 0: { uid: 0, content: 'OLD_CASE' } } });
+        context.world_names.push('CaseBook');
+        edits.length = 0;
+        deletes.length = 0;
+        overwriteConfirmResult = true;
+        expect(await context.wi.createNewWorldInfo('casebook', { interactive: true })).toBe(true);
+        expect(edits).toEqual(['CaseBook']);
+        expect(deletes).toEqual([]);
+        expect(wiDisk.has('CaseBook')).toBe(true);
+        expect(Object.keys(wiDisk.get('CaseBook').entries)).toEqual([]);
     });
 
     test('R3: expired chat save locks block late branch/checkpoint writes, stale compression sends, stale editGroup, and A->B->A reload hijacks', async () => {

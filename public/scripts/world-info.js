@@ -2196,7 +2196,9 @@ export async function loadWorldInfo(name) {
     }
 
     if (worldInfoCache.has(name)) {
-        return worldInfoCache.get(name);
+        const cached = worldInfoCache.get(name);
+        worldInfoPersistence.tagLoadedData(name, cached);
+        return cached;
     }
 
     const response = await fetch('/api/worldinfo/get', {
@@ -2210,7 +2212,9 @@ export async function loadWorldInfo(name) {
         const data = await response.json();
         migrateWorldInfoData(data);
         worldInfoCache.set(name, data);
-        return worldInfoCache.get(name);
+        const cloned = worldInfoCache.get(name);
+        worldInfoPersistence.tagLoadedData(name, cloned);
+        return cloned;
     }
 
     return null;
@@ -2796,32 +2800,19 @@ async function displayWorldEntries(name, data, navigation = navigation_option.no
         const finalName = await Popup.show.input('Create a new World Info?', 'Enter a name for the new file:', tempName);
 
         if (finalName) {
-            const sanitizedFinalName = await getSanitizedFilename(finalName);
-            if (!sanitizedFinalName) {
-                toastr.warning(t`Invalid World Info name.`, t`Duplicate World Info`);
-                return;
-            }
-            const existingTarget = world_names.find(x => equalsIgnoreCaseAndAccents(x, sanitizedFinalName));
-            const allowed = await checkOverwriteExistingData('World Info', world_names, sanitizedFinalName, { interactive: true, actionName: 'Duplicate' });
-            if (!allowed) {
+            const target = await resolveWorldInfoWriteTarget(finalName, { actionName: 'Duplicate', interactive: true });
+            if (!target.ok) {
                 return;
             }
 
-            const saved = await saveWorldInfo(sanitizedFinalName, data, true);
+            const saved = await saveWorldInfo(target.targetName, data, true);
             if (!saved) {
                 return;
             }
 
-            if (existingTarget && existingTarget !== sanitizedFinalName) {
-                const deletedVariant = await deleteWorldInfo(existingTarget);
-                if (!deletedVariant) {
-                    toastr.warning(t`Saved duplicate World Info as "${sanitizedFinalName}", but failed to remove previous variant "${existingTarget}". Both copies were kept.`);
-                }
-            }
-
             await updateWorldInfoList();
 
-            const selectedIndex = world_names.indexOf(sanitizedFinalName);
+            const selectedIndex = world_names.indexOf(target.targetName);
             if (selectedIndex !== -1) {
                 $('#world_editor_select').val(selectedIndex).trigger('change');
             } else {
@@ -4594,6 +4585,10 @@ const worldInfoPersistence = createWorldInfoPersistence({
         }
         toastr.error(t`Failed to save World Info "${name}". Your unsaved changes remain in the editor; please retry saving.`, t`World Info Save Failed`);
     },
+    onConflict: (name) => {
+        console.warn(`[WI] Rejected stale save for "${name}" after a concurrent structural update.`);
+        toastr.warning(t`World Info "${name}" was updated by another operation. Please reload it before saving again.`, t`World Info Conflict`);
+    },
     onCacheSet: (name, data) => {
         worldInfoCache.set(name, data);
     },
@@ -4602,6 +4597,39 @@ const worldInfoPersistence = createWorldInfoPersistence({
     },
     debounceMs: debounce_timeout.relaxed,
 });
+
+/**
+ * Resolves a target world info name using server filename sanitization and overwrite confirmation.
+ * When overwriting a book whose name differs only by case/accents, reuses the existing canonical
+ * name so the server atomically replaces the file in place without a separate delete (preventing
+ * self-deletion on case-insensitive filesystems such as Windows).
+ * @param {string} rawName
+ * @param {{ actionName: string, interactive?: boolean, sourceName?: string | null }} options
+ * @returns {Promise<{ ok: boolean, targetName?: string }>}
+ */
+async function resolveWorldInfoWriteTarget(rawName, { actionName, interactive = true, sourceName = null }) {
+    const sanitizedName = await getSanitizedFilename(rawName);
+    if (!sanitizedName) {
+        toastr.warning(t`Invalid World Info name.`, actionName);
+        return { ok: false };
+    }
+
+    if (sourceName) {
+        const sanitizedSource = await getSanitizedFilename(sourceName);
+        if (equalsIgnoreCaseAndAccents(sourceName, rawName) || equalsIgnoreCaseAndAccents(sanitizedSource, sanitizedName)) {
+            toastr.warning(t`Name not accepted, as it resolves to the same file as before (ignoring case, accents, or stripped characters).`, actionName);
+            return { ok: false };
+        }
+    }
+
+    const existingTarget = world_names.find(x => equalsIgnoreCaseAndAccents(x, sanitizedName));
+    const allowed = await checkOverwriteExistingData('World Info', world_names, sanitizedName, { interactive, actionName });
+    if (!allowed) {
+        return { ok: false };
+    }
+
+    return { ok: true, targetName: existingTarget ?? sanitizedName };
+}
 
 
 /**
@@ -4613,7 +4641,7 @@ const worldInfoPersistence = createWorldInfoPersistence({
  * @param {string} name - The name of the world info
  * @param {any} data - The data to be saved
  * @param {boolean} [immediately=false] - Whether to save immediately or use debouncing
- * @return {Promise<boolean>} True if saved (or scheduled when debounced), false if saving failed or was cancelled
+ * @return {Promise<boolean>} True if saved (or scheduled when debounced), false if saving failed, conflicted, or was cancelled
  */
 export async function saveWorldInfo(name, data, immediately = false) {
     if (!name || !data) {
@@ -4632,62 +4660,40 @@ async function renameWorldInfo(name, data) {
         return;
     }
 
-    const sanitizedOldName = await getSanitizedFilename(oldName);
-    const sanitizedNewName = await getSanitizedFilename(newName);
-    if (!sanitizedNewName) {
-        toastr.warning(t`Invalid World Info name.`, t`Rename World Info`);
+    const target = await resolveWorldInfoWriteTarget(newName, { actionName: 'Rename', interactive: true, sourceName: oldName });
+    if (!target.ok) {
         return;
     }
-
-    if (equalsIgnoreCaseAndAccents(oldName, newName) || equalsIgnoreCaseAndAccents(sanitizedOldName, sanitizedNewName)) {
-        toastr.warning(t`Name not accepted, as it resolves to the same file as before (ignoring case, accents, or stripped characters).`, t`Rename World Info`);
-        return;
-    }
-
-    const existingTarget = world_names.find(x => equalsIgnoreCaseAndAccents(x, sanitizedNewName));
-    const allowed = await checkOverwriteExistingData('World Info', world_names, sanitizedNewName, { interactive: true, actionName: 'Rename' });
-    if (!allowed) {
-        return;
-    }
+    const targetName = target.targetName;
 
     const entryPreviouslySelected = selected_world_info.findIndex((e) => e === oldName);
     const retargetPersonaLore = power_user.persona_description_lorebook === oldName;
 
-    const savedNew = await saveWorldInfo(sanitizedNewName, data, true);
+    const savedNew = await saveWorldInfo(targetName, data, true);
     if (!savedNew) {
-        toastr.error(t`Rename aborted because saving "${sanitizedNewName}" failed. Original "${oldName}" was kept.`, t`Rename World Info`);
+        toastr.error(t`Rename aborted because saving "${targetName}" failed. Original "${oldName}" was kept.`, t`Rename World Info`);
         return;
-    }
-
-    if (existingTarget && existingTarget !== sanitizedNewName && existingTarget !== oldName) {
-        const deletedVariant = await deleteWorldInfo(existingTarget);
-        if (!deletedVariant) {
-            toastr.warning(
-                t`Saved renamed World Info as "${sanitizedNewName}", but deleting overwritten variant "${existingTarget}" failed. Both copies were kept to prevent data loss.`,
-                t`Rename World Info`,
-            );
-        }
     }
 
     const deletedOld = await deleteWorldInfo(oldName);
     if (!deletedOld) {
         await updateWorldInfoList();
         toastr.warning(
-            t`Saved renamed World Info as "${sanitizedNewName}", but deleting "${oldName}" failed. Both copies were kept to prevent data loss.`,
+            t`Saved renamed World Info as "${targetName}", but deleting "${oldName}" failed. Both copies were kept to prevent data loss.`,
             t`Rename World Info`,
         );
         return;
     }
 
-    await updateWorldInfoLinks(oldName, sanitizedNewName, { retargetPersonaLore });
+    await updateWorldInfoLinks(oldName, targetName, { retargetPersonaLore });
 
     if (entryPreviouslySelected !== -1) {
-        const wiElement = getWIElement(sanitizedNewName);
+        const wiElement = getWIElement(targetName);
         wiElement.prop('selected', true);
         $('#world_info').trigger('change');
     }
 
-    const selectedIndex = world_names.indexOf(sanitizedNewName);
+    const selectedIndex = world_names.indexOf(targetName);
     if (selectedIndex !== -1) {
         $('#world_editor_select').val(selectedIndex).trigger('change');
     }
@@ -4927,33 +4933,20 @@ export async function createNewWorldInfo(worldName, { interactive = false } = {}
         return false;
     }
 
-    const sanitizedWorldName = await getSanitizedFilename(worldName);
-    if (!sanitizedWorldName) {
-        toastr.warning(t`Invalid World Info name.`, t`Create World Info`);
+    const target = await resolveWorldInfoWriteTarget(worldName, { actionName: 'Create', interactive });
+    if (!target.ok) {
         return false;
     }
+    const targetName = target.targetName;
 
-    const existingTarget = world_names.find(x => equalsIgnoreCaseAndAccents(x, sanitizedWorldName));
-    const allowed = await checkOverwriteExistingData('World Info', world_names, sanitizedWorldName, { interactive: interactive, actionName: 'Create' });
-    if (!allowed) {
-        return false;
-    }
-
-    const saved = await saveWorldInfo(sanitizedWorldName, worldInfoTemplate, true);
+    const saved = await saveWorldInfo(targetName, worldInfoTemplate, true);
     if (!saved) {
         return false;
     }
 
-    if (existingTarget && existingTarget !== sanitizedWorldName) {
-        const deletedVariant = await deleteWorldInfo(existingTarget);
-        if (!deletedVariant) {
-            toastr.warning(t`Created World Info "${sanitizedWorldName}", but failed to remove previous variant "${existingTarget}". Both copies were kept.`);
-        }
-    }
-
     await updateWorldInfoList();
 
-    const selectedIndex = world_names.indexOf(sanitizedWorldName);
+    const selectedIndex = world_names.indexOf(targetName);
     if (selectedIndex !== -1) {
         $('#world_editor_select').val(selectedIndex).trigger('change');
     } else {
@@ -6443,17 +6436,15 @@ export async function importWorldInfo(file) {
         return;
     }
 
-    const worldName = file.name.substr(0, file.name.lastIndexOf('.'));
-    const sanitizedWorldName = await getSanitizedFilename(worldName);
-    if (!sanitizedWorldName) {
-        toastr.error(t`Invalid World Info file name: ${file.name}`);
+    const dotIndex = file.name.lastIndexOf('.');
+    const worldName = dotIndex >= 0 ? file.name.substring(0, dotIndex) : file.name;
+    const ext = dotIndex >= 0 ? file.name.substring(dotIndex) : '.json';
+    const target = await resolveWorldInfoWriteTarget(worldName, { actionName: 'Import', interactive: true });
+    if (!target.ok) {
         return false;
     }
-    const existingTarget = world_names.find(x => equalsIgnoreCaseAndAccents(x, sanitizedWorldName));
-    const allowed = await checkOverwriteExistingData('World Info', world_names, sanitizedWorldName, { interactive: true, actionName: 'Import' });
-    if (!allowed) {
-        return false;
-    }
+    // Use canonical targetName as uploaded filename so case/accent-equivalent overwrites replace atomically in place.
+    formData.set('avatar', file, `${target.targetName}${ext}`);
 
     try {
         const result = await fetch('/api/worldinfo/import', {
@@ -6472,13 +6463,6 @@ export async function importWorldInfo(file) {
         if (data.name) {
             worldInfoPersistence.cancelPending(data.name);
             worldInfoCache.delete(data.name);
-
-            if (existingTarget && existingTarget !== data.name) {
-                const deletedVariant = await deleteWorldInfo(existingTarget);
-                if (!deletedVariant) {
-                    toastr.warning(t`Imported World Info "${data.name}", but failed to remove previous variant "${existingTarget}". Both copies were kept.`);
-                }
-            }
 
             await updateWorldInfoList();
 
