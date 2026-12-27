@@ -71,11 +71,87 @@ function extractJsFunction(src, marker) {
         throw new Error(`Body start not found for: ${marker}`);
     }
     let depth = 0;
+    let inSingle = false;
+    let inDouble = false;
+    let inLineComment = false;
+    let inBlockComment = false;
+    /** @type {number[]} */
+    const templateBraceDepths = [];
+    let inTemplate = false;
+
     for (let i = bodyStart; i < src.length; i++) {
         const ch = src[i];
+        const next = src[i + 1];
+
+        if (inLineComment) {
+            if (ch === '\n') inLineComment = false;
+            continue;
+        }
+        if (inBlockComment) {
+            if (ch === '*' && next === '/') {
+                inBlockComment = false;
+                i += 1;
+            }
+            continue;
+        }
+        if (inSingle) {
+            if (ch === '\\') { i += 1; continue; }
+            if (ch === '\'') inSingle = false;
+            continue;
+        }
+        if (inDouble) {
+            if (ch === '\\') { i += 1; continue; }
+            if (ch === '"') inDouble = false;
+            continue;
+        }
+        if (inTemplate) {
+            if (ch === '\\') { i += 1; continue; }
+            if (ch === '`') {
+                inTemplate = false;
+                continue;
+            }
+            if (ch === '$' && next === '{') {
+                inTemplate = false;
+                depth += 1;
+                templateBraceDepths.push(depth);
+                i += 1;
+                continue;
+            }
+            continue;
+        }
+
+        if (ch === '/' && next === '/') {
+            inLineComment = true;
+            i += 1;
+            continue;
+        }
+        if (ch === '/' && next === '*') {
+            inBlockComment = true;
+            i += 1;
+            continue;
+        }
+        if (ch === '\'') {
+            inSingle = true;
+            continue;
+        }
+        if (ch === '"') {
+            inDouble = true;
+            continue;
+        }
+        if (ch === '`') {
+            inTemplate = true;
+            continue;
+        }
+
         if (ch === '{') {
             depth += 1;
         } else if (ch === '}') {
+            if (templateBraceDepths.length > 0 && templateBraceDepths[templateBraceDepths.length - 1] === depth) {
+                templateBraceDepths.pop();
+                depth -= 1;
+                inTemplate = true;
+                continue;
+            }
             depth -= 1;
             if (depth === 0) {
                 const raw = src.slice(start, i + 1);
@@ -172,7 +248,12 @@ async function createChatSaveVmHarness() {
         },
         getCurrentChatId: () => state.selected_group ? 'group-chat' : state.characters[state.this_chid]?.chat,
         getRequestHeaders: () => ({ 'Content-Type': 'application/json' }),
-        compressRequest: async (req) => req,
+        compressRequest: async (req) => {
+            if (state.customCompressHook) {
+                await state.customCompressHook(req);
+            }
+            return req;
+        },
         cancelDebouncedChatSave: () => {},
         Number,
         waitUntilCondition: async (cond) => {
@@ -282,6 +363,8 @@ async function createBranchAndGroupVmHarness() {
         lockObservedDuringInitialFetch: false,
         chidAfterBlockedUiSwitch: null,
         onInitialConflictSave: null,
+        customCompressHook: null,
+        customFetchHook: null,
         checkpointPopupResult: undefined,
         popupResult: 'OVERWRITE',
     };
@@ -365,7 +448,12 @@ async function createBranchAndGroupVmHarness() {
         syncSwipeToMes: () => true,
         renderTemplateAsync: async () => '<div>checkpoint</div>',
         getRequestHeaders: () => ({ 'Content-Type': 'application/json' }),
-        compressRequest: async (req) => req,
+        compressRequest: async (req) => {
+            if (state.customCompressHook) {
+                await state.customCompressHook(req);
+            }
+            return req;
+        },
         cancelDebouncedChatSave: () => {},
         saveTokenCache: () => { state.tokenCacheSaved += 1; },
         $: (selector) => {
@@ -394,6 +482,13 @@ async function createBranchAndGroupVmHarness() {
         },
         fetch: async (url, init) => {
             const body = JSON.parse(init.body);
+            if (state.customFetchHook) {
+                const customRes = await state.customFetchHook(url, body);
+                if (customRes !== undefined) {
+                    state.requests.push({ url, body, lockHeldDuringFetch: state.isChatSaving });
+                    return customRes;
+                }
+            }
             state.requests.push({ url, body, lockHeldDuringFetch: state.isChatSaving });
             if (url === '/api/characters/chats') {
                 return {
@@ -1866,90 +1961,496 @@ describe('Pending Ownership Core Fixes (WP-2)', () => {
         expect(state.fetchRequests).toEqual([]);
     });
 
-    test('R1: world-info load migrates in memory without disk write, isolates debounced saves per book, and gates WORLDINFO_UPDATED on response.ok', async () => {
+    test('R1 & R2: world-info persistence serializes per-book saves/deletes, preserves snapshots, isolates stale failures, and blocks destructive ops on save failure', async () => {
         const wiPath = fileURLToPath(new URL('../public/scripts/world-info.js', import.meta.url));
         const wiSource = fs.readFileSync(wiPath, 'utf8');
         const { migrateCharacterFilter } = await import('../public/scripts/world-info-character-filter.js');
-        const cancelPendingCode = extractJsFunction(wiSource, 'function cancelPendingWorldSave(');
+        const { createWorldInfoPersistence } = await import('../public/scripts/util/world-info-persistence.js');
+
+        // --- Part A: Direct persistence coordinator serialization, snapshot, delete ordering, and idle cleanup ---
+        const disk = new Map();
+        const cache = new Map();
+        const events = [];
+        const failures = [];
+        let releaseSlowV1;
+        let v1Started;
+        const v1StartedPromise = new Promise(r => { v1Started = r; });
+
+        const persistence = createWorldInfoPersistence({
+            debounceMs: 25,
+            onCacheSet: (name, data) => cache.set(name, data),
+            onCacheDelete: (name) => cache.delete(name),
+            onSave: async (name, data, payload) => {
+                const parsed = JSON.parse(payload);
+                if (name === 'BookSeq' && parsed.data.version === 1) {
+                    v1Started();
+                    await new Promise(r => { releaseSlowV1 = r; });
+                    // Simulate v1 failing with HTTP 500 AFTER v2 was already queued
+                    return false;
+                }
+                if (name === 'BookDeleteRace' && parsed.data.version === 1) {
+                    v1Started();
+                    await new Promise(r => { releaseSlowV1 = r; });
+                    disk.set(name, parsed.data);
+                    return true;
+                }
+                disk.set(name, parsed.data);
+                return true;
+            },
+            onSaveSuccess: (name, data) => { events.push({ name, data }); },
+            onSaveFailure: (name, _data, { isLatest }) => {
+                failures.push({ name, isLatest });
+                if (isLatest) {
+                    cache.delete(name);
+                }
+            },
+        });
+
+        // A1: Slow v1 (which fails) followed by v2 on the same book -> v2 lands on disk & cache stays at v2 (v1 does NOT overwrite or clear cache).
+        const mutableObj = { version: 1, entries: { 0: { content: 'v1' } } };
+        const p1 = persistence.save('BookSeq', mutableObj, { immediately: true });
+        await v1StartedPromise;
+        // Mutating caller object after save() must NOT alter v1's captured snapshot.
+        mutableObj.version = 2;
+        mutableObj.entries[0].content = 'v2';
+        const p2 = persistence.save('BookSeq', mutableObj, { immediately: true });
+        releaseSlowV1();
+        expect(await p1).toBe(false);
+        expect(await p2).toBe(true);
+        expect(disk.get('BookSeq').version).toBe(2);
+        expect(cache.get('BookSeq').version).toBe(2);
+        expect(failures).toEqual([{ name: 'BookSeq', isLatest: false }]);
+        expect(persistence.getActiveBookCount()).toBe(0);
+
+        // A2: Book deletion waits behind in-flight save so late write cannot resurrect deleted file.
+        const v1DelStartedPromise = new Promise(r => { v1Started = r; });
+        const saveBeforeDelete = persistence.save('BookDeleteRace', { version: 1 }, { immediately: true });
+        await v1DelStartedPromise;
+        const deletePromise = persistence.deleteBook('BookDeleteRace', async (name) => {
+            disk.delete(name);
+            return true;
+        });
+        releaseSlowV1();
+        expect(await saveBeforeDelete).toBe(true);
+        expect(await deletePromise).toBe(true);
+        expect(disk.has('BookDeleteRace')).toBe(false);
+        expect(cache.has('BookDeleteRace')).toBe(false);
+        expect(persistence.getActiveBookCount()).toBe(0);
+
+        // --- Part B: world-info.js business operations (load, debounced isolation, rename, move, copy, create, delete) ---
         const migrateCode = extractJsFunction(wiSource, 'function migrateWorldInfoData(');
         const loadCode = extractJsFunction(wiSource, 'export async function loadWorldInfo(');
         const saveInternalCode = extractJsFunction(wiSource, 'async function _save(');
         const saveCode = extractJsFunction(wiSource, 'export async function saveWorldInfo(');
+        const renameCode = extractJsFunction(wiSource, 'async function renameWorldInfo(');
+        const deleteCode = extractJsFunction(wiSource, 'export async function deleteWorldInfo(');
+        const createCode = extractJsFunction(wiSource, 'export async function createNewWorldInfo(');
+        const moveCode = extractJsFunction(wiSource, 'export async function moveWorldInfoEntry(');
+        const getFreeUidCode = extractJsFunction(wiSource, 'export function getFreeWorldEntryUid(');
 
+        const wiDisk = new Map([
+            ['LegacyBook', { entries: { 0: { uid: 0, key: ['k'], content: 'legacy', characterFilter: { isExclude: false, names: ['Alice'], tags: [] } } } }],
+            ['BookA', { entries: { 0: { uid: 0, comment: 'Entry A', content: 'A0' } } }],
+            ['BookB', { entries: {} }],
+            ['BookC', { entries: { 0: { uid: 0, comment: 'Entry C', content: 'C0' } } }],
+        ]);
         const edits = [];
+        const deletes = [];
         const emitted = [];
-        let failBook = null;
+        const toasts = { error: [], warning: [], success: [] };
+        let failEditBook = null;
+        let failDeleteBook = null;
+        let renamePopupTarget = 'BookD';
+
         const vmModule = await import('node:vm');
+        const worldInfoCache = new Map();
         const context = vmModule.createContext({
-            console: { warn: () => {}, error: () => {}, debug: () => {} },
+            console: { warn: () => {}, error: () => {}, debug: () => {}, log: () => {} },
             Map,
             Object,
+            Array,
             JSON,
+            Number,
+            String,
+            Boolean,
+            Math,
+            structuredClone,
             setTimeout,
             clearTimeout,
-            worldInfoCache: new Map(),
-            pendingWorldSaveTimers: new Map(),
+            worldInfoCache,
+            world_names: ['LegacyBook', 'BookA', 'BookB', 'BookC'],
+            selected_world_info: [],
+            power_user: { persona_description_lorebook: '', personas: {} },
+            user_avatar: '',
+            menu_type: 'edit',
             debounce_timeout: { relaxed: 20 },
             event_types: { WORLDINFO_UPDATED: 'WORLDINFO_UPDATED' },
             eventSource: {
                 emit: async (type, name, data) => { emitted.push({ type, name, data }); },
             },
+            toastr: {
+                error: (m) => toasts.error.push(m),
+                warning: (m) => toasts.warning.push(m),
+                success: (m) => toasts.success.push(m),
+            },
+            t: (strings, ...values) => Array.isArray(strings)
+                ? strings.reduce((acc, s, i) => acc + s + (values[i] ?? ''), '')
+                : String(strings),
+            Popup: { show: { input: async () => renamePopupTarget } },
+            equalsIgnoreCaseAndAccents: (a, b) => a.toLowerCase() === b.toLowerCase(),
+            getSanitizedFilename: async (n) => n,
+            checkOverwriteExistingData: async () => true,
+            updateWorldInfoList: async () => { context.world_names = Array.from(wiDisk.keys()); },
+            updateWorldInfoLinks: async () => {},
+            getWIElement: () => ({ prop: () => {} }),
+            hideWorldEditor: async () => {},
+            deleteWIOriginalDataValue: () => {},
+            reloadEditor: () => {},
+            setWorldInfoButtonClass: () => {},
+            saveSettingsDebounced: () => {},
+            saveCharacterDebounced: () => {},
+            getOrCreatePersonaDescriptor: () => ({ lorebook: '' }),
+            $: () => ({ val: () => '', trigger: () => {}, toggleClass: () => {} }),
             getRequestHeaders: () => ({ 'Content-Type': 'application/json' }),
             migrateCharacterFilter,
+            createWorldInfoPersistence,
             fetch: async (url, init) => {
                 const body = JSON.parse(init.body);
                 if (url === '/api/worldinfo/get') {
-                    return {
-                        ok: true,
-                        status: 200,
-                        json: async () => ({
-                            entries: {
-                                0: {
-                                    uid: 0,
-                                    key: ['k'],
-                                    content: 'legacy entry',
-                                    characterFilter: { isExclude: false, names: ['Alice.png'], tags: [] },
-                                },
-                            },
-                        }),
-                    };
+                    if (!wiDisk.has(body.name)) return { ok: false, status: 404 };
+                    return { ok: true, status: 200, json: async () => structuredClone(wiDisk.get(body.name)) };
                 }
                 if (url === '/api/worldinfo/edit') {
                     edits.push(body.name);
-                    if (body.name === failBook) {
-                        return { ok: false, status: 500 };
-                    }
+                    if (body.name === failEditBook) return { ok: false, status: 500 };
+                    wiDisk.set(body.name, structuredClone(body.data));
+                    return { ok: true, status: 200 };
+                }
+                if (url === '/api/worldinfo/delete') {
+                    deletes.push(body.name);
+                    if (body.name === failDeleteBook) return { ok: false, status: 500 };
+                    wiDisk.delete(body.name);
                     return { ok: true, status: 200 };
                 }
                 throw new Error(`Unexpected URL: ${url}`);
             },
         });
 
+        const persistenceSetup = `
+            const worldInfoPersistence = createWorldInfoPersistence({
+                onSave: (name, data, payload) => _save(name, data, payload),
+                onSaveSuccess: async (name, data) => { await eventSource.emit(event_types.WORLDINFO_UPDATED, name, data); },
+                onSaveFailure: (name, _data, { isLatest }) => {
+                    if (isLatest) worldInfoCache.delete(name);
+                    toastr.error('save failed: ' + name);
+                },
+                onCacheSet: (name, data) => worldInfoCache.set(name, data),
+                onCacheDelete: (name) => worldInfoCache.delete(name),
+                debounceMs: debounce_timeout.relaxed,
+            });
+        `;
         vmModule.runInContext(
-            `${cancelPendingCode}\n${migrateCode}\n${loadCode}\n${saveInternalCode}\n${saveCode}\nglobalThis.wi = { loadWorldInfo, saveWorldInfo, cancelPendingWorldSave, worldInfoCache };`,
+            `${migrateCode}\n${loadCode}\n${saveInternalCode}\n${persistenceSetup}\n${saveCode}\n${deleteCode}\n${renameCode}\n${createCode}\n${getFreeUidCode}\n${moveCode}\nglobalThis.wi = { loadWorldInfo, saveWorldInfo, deleteWorldInfo, renameWorldInfo, createNewWorldInfo, moveWorldInfoEntry, worldInfoCache };`,
             context,
         );
 
-        // 1. Loading a legacy-format book migrates in memory but performs ZERO implicit disk saves.
+        // B1: Read-only load migrates in memory with ZERO disk writes.
         const loaded = await context.wi.loadWorldInfo('LegacyBook');
         expect(Array.isArray(loaded.entries[0].characterFilter)).toBe(true);
         await new Promise(resolve => setTimeout(resolve, 40));
         expect(edits).toEqual([]);
 
-        // 2. Debounced saves for BookA and BookB are isolated per book so neither cancels the other.
-        await context.wi.saveWorldInfo('BookA', { entries: { 0: { uid: 0, content: 'A' } } }, false);
-        await context.wi.saveWorldInfo('BookB', { entries: { 0: { uid: 0, content: 'B' } } }, false);
-        await new Promise(resolve => setTimeout(resolve, 45));
-        expect(edits.sort()).toEqual(['BookA', 'BookB']);
-        expect(emitted.map(e => e.name).sort()).toEqual(['BookA', 'BookB']);
+        // B2: Move entry when target save fails (HTTP 500) -> source BookA untouched, returns false.
+        failEditBook = 'BookB';
+        const movedFailed = await context.wi.moveWorldInfoEntry('BookA', 'BookB', 0, { deleteOriginal: true });
+        expect(movedFailed).toBe(false);
+        expect(Object.keys(wiDisk.get('BookA').entries)).toEqual(['0']);
+        expect(Object.keys(wiDisk.get('BookB').entries)).toEqual([]);
 
-        // 3. HTTP 500 on save must NOT emit WORLDINFO_UPDATED and must invalidate cached phantom state.
+        // B3: Copy entry when target save fails -> returns false, no success toast.
+        toasts.success.length = 0;
+        const copyFailed = await context.wi.moveWorldInfoEntry('BookA', 'BookB', 0, { deleteOriginal: false });
+        expect(copyFailed).toBe(false);
+        expect(toasts.success).toEqual([]);
+
+        // B4: Move partial success (target BookB succeeds, source BookA delete-save fails) -> BOTH copies kept, warning shown, returns false.
+        failEditBook = 'BookA';
+        toasts.warning.length = 0;
+        const movePartial = await context.wi.moveWorldInfoEntry('BookA', 'BookB', 0, { deleteOriginal: true });
+        expect(movePartial).toBe(false);
+        expect(Object.keys(wiDisk.get('BookA').entries)).toEqual(['0']);
+        expect(Object.keys(wiDisk.get('BookB').entries)).toEqual(['0']);
+        expect(toasts.warning.length).toBeGreaterThan(0);
+
+        // B5: Rename C -> D when D save returns HTTP 500 -> C is NEVER deleted!
         edits.length = 0;
-        emitted.length = 0;
-        failBook = 'BrokenBook';
-        await context.wi.saveWorldInfo('BrokenBook', { entries: { 0: { uid: 0, content: 'fail' } } }, true);
-        expect(edits).toEqual(['BrokenBook']);
-        expect(emitted).toEqual([]);
-        expect(context.wi.worldInfoCache.has('BrokenBook')).toBe(false);
+        deletes.length = 0;
+        failEditBook = 'BookD';
+        renamePopupTarget = 'BookD';
+        await context.wi.renameWorldInfo('BookC', wiDisk.get('BookC'));
+        expect(deletes).toEqual([]);
+        expect(wiDisk.has('BookC')).toBe(true);
+        expect(wiDisk.has('BookD')).toBe(false);
+
+        // B6: Create new book when save returns HTTP 500 -> returns false.
+        failEditBook = 'BrokenNewBook';
+        expect(await context.wi.createNewWorldInfo('BrokenNewBook')).toBe(false);
+        expect(wiDisk.has('BrokenNewBook')).toBe(false);
+
+        // B7: Delete book when HTTP 500 -> returns false and keeps cache/disk intact.
+        failEditBook = null;
+        failDeleteBook = 'BookC';
+        await context.wi.loadWorldInfo('BookC');
+        expect(await context.wi.deleteWorldInfo('BookC')).toBe(false);
+        expect(wiDisk.has('BookC')).toBe(true);
+        expect(worldInfoCache.has('BookC')).toBe(true);
+    });
+
+    test('R3: expired chat save locks block late branch/checkpoint writes, stale compression sends, stale editGroup, and A->B->A reload hijacks', async () => {
+        // 1. createBranch: slow /api/characters/chats exceeds lock hardTimeout -> late response must NOT call /api/chats/save
+        {
+            const { state, fns } = await createBranchAndGroupVmHarness();
+            state.saveMode = 'ok';
+            state.saveChatHardTimeout = 25;
+            let releaseList;
+            state.customFetchHook = async (url) => {
+                if (url === '/api/characters/chats') {
+                    await new Promise(r => { releaseList = r; });
+                    return { ok: true, status: 200, json: async () => ({ 0: { file_name: 'Alice - Main.jsonl' } }) };
+                }
+                return undefined;
+            };
+            const branchPromise = fns.createBranch(0);
+            expect(await branchPromise).toBeUndefined();
+            expect(state.isChatSaving).toBe(false);
+            releaseList();
+            await new Promise(r => setTimeout(r, 25));
+            expect(state.requests.filter(r => r.url === '/api/chats/save')).toEqual([]);
+        }
+
+        // 2. saveChatConditional: lock expires during async compressRequest -> must NOT send /api/chats/save
+        {
+            const { state, fns } = await createBranchAndGroupVmHarness();
+            state.saveMode = 'ok';
+            state.saveChatHardTimeout = 25;
+            let releaseCompress;
+            state.customCompressHook = async () => {
+                await new Promise(r => { releaseCompress = r; });
+            };
+            const saved = await fns.saveChatConditional();
+            expect(saved).toBe(false);
+            expect(state.isChatSaving).toBe(false);
+            releaseCompress();
+            await new Promise(r => setTimeout(r, 25));
+            expect(state.requests.filter(r => r.url === '/api/chats/save')).toEqual([]);
+        }
+
+        // 3. saveGroupChat: lock expires while /api/chats/group/save is in flight -> late 200 must NOT call editGroup()
+        {
+            const { state, fns } = await createBranchAndGroupVmHarness();
+            state.selected_group = 'grp-1';
+            state.saveMode = 'ok';
+            state.saveChatHardTimeout = 25;
+            let releaseGroupSave;
+            state.customFetchHook = async (url) => {
+                if (url === '/api/chats/group/save') {
+                    await new Promise(r => { releaseGroupSave = r; });
+                    return { ok: true, status: 200, json: async () => ({ result: 'ok' }) };
+                }
+                return undefined;
+            };
+            const saved = await fns.saveChatConditional();
+            expect(saved).toBe(false);
+            expect(state.isChatSaving).toBe(false);
+            releaseGroupSave();
+            await new Promise(r => setTimeout(r, 25));
+            expect(state.editedGroups).toEqual([]);
+        }
+
+        // 4. branchChat: A -> B -> A same-chat reload while branching -> watchChatLoads prevents hijacking reloaded chat
+        {
+            const { state, fns } = await createBranchAndGroupVmHarness();
+            state.saveMode = 'ok';
+            state.customFetchHook = async (url) => {
+                if (url === '/api/characters/chats') {
+                    // Simulate A -> B -> A reload (same avatar & chat name, bumped chatLoadCount)
+                    state.chatLoadCount += 1;
+                    return { ok: true, status: 200, json: async () => ({ 0: { file_name: 'Alice - Main.jsonl' } }) };
+                }
+                return undefined;
+            };
+            const branchName = await fns.branchChat(0);
+            expect(branchName).toBe('Alice - Main - Branch #1');
+            expect(state.itemizedSaved).toEqual([]);
+            expect(state.openedCharacterChats).toEqual([]);
+        }
+    });
+
+    test('R4: world-info dry-run computes AN entries without mutating real Author Note extension prompt slot', async () => {
+        const wiPath = fileURLToPath(new URL('../public/scripts/world-info.js', import.meta.url));
+        const wiSource = fs.readFileSync(wiPath, 'utf8');
+        const getWorldInfoPromptCode = extractJsFunction(wiSource, 'export async function getWorldInfoPrompt(');
+        const getSortedEntriesCode = extractJsFunction(wiSource, 'export async function getSortedEntries(');
+        const checkWorldInfoCode = extractJsFunction(wiSource, 'export async function checkWorldInfo(');
+
+        const extensionPrompts = {
+            '2_floating_prompt': { value: 'BASE', position: 1, depth: 4, scan: false, role: 0 },
+        };
+        const setPromptCalls = [];
+        const contextObj = {
+            extensionPrompts,
+            tagMap: {},
+            setExtensionPrompt: (key, value) => {
+                setPromptCalls.push({ key, value });
+                extensionPrompts[key] = { ...extensionPrompts[key], value };
+            },
+        };
+
+        const vmModule = await import('node:vm');
+        const vmCtx = vmModule.createContext({
+            console: { log: () => {}, debug: () => {}, warn: () => {}, error: () => {} },
+            Map,
+            Set,
+            Array,
+            Object,
+            Math,
+            Number,
+            String,
+            Boolean,
+            Promise,
+            JSON,
+            structuredClone,
+            getContext: () => contextObj,
+            WorldInfoBuffer: class {
+                constructor() {}
+                addInject() {}
+                get() { return ''; }
+                getDepth() { return 1; }
+                matchKeys() { return true; }
+                addRecurse() {}
+                hasRecurse() { return false; }
+                advanceScan() {}
+                resetExternalEffects() {}
+                getExternallyActivated() { return null; }
+            },
+            WorldInfoTimedEffects: class {
+                checkTimedEffects() {}
+                isEffectActive() { return false; }
+                setTimedEffects() {}
+                cleanUp() {}
+            },
+            defaultGlobalScanData: { trigger: 'normal' },
+            world_info_budget: 25,
+            world_info_budget_cap: 0,
+            world_info_max_recursion_steps: 0,
+            world_info_min_activations: 0,
+            world_info_min_activations_depth_max: 0,
+            world_info_character_strategy: 1,
+            world_info_insertion_strategy: { evenly: 0, character_first: 1, global_first: 2 },
+            world_info_logic: { AND_ANY: 0, NOT_ALL: 1, NOT_ANY: 2, AND_ALL: 3 },
+            world_info_position: { before: 0, after: 1, ANTop: 2, ANBottom: 3, atDepth: 4, EMTop: 5, EMBottom: 6, outlet: 7 },
+            scan_state: { NONE: 0, INITIAL: 1, RECURSION: 2, MIN_ACTIVATIONS: 3 },
+            wi_anchor_position: { before: 0, after: 1 },
+            DEFAULT_DEPTH: 4,
+            sortFn: (a, b) => (b.order ?? 0) - (a.order ?? 0),
+            parseDecorators: (c) => [[], c],
+            getStringHash: (s) => s.length,
+            addMissingWorldInfoFields: (entries) => entries,
+            evaluateCharacterFilter: () => ({ pass: true, reason: '' }),
+            getTagKeyForEntity: () => null,
+            getCharaFilename: () => 'Alice',
+            this_chid: 0,
+            user_avatar: '',
+            getGlobalLore: async () => ([
+                { uid: 0, world: 'BookAN', order: 100, position: 2, constant: true, content: 'TOP_LORE', key: [], keysecondary: [], disable: false, probability: 100, useProbability: false },
+                { uid: 1, world: 'BookAN', order: 90, position: 3, constant: true, content: 'BOT_LORE', key: [], keysecondary: [], disable: false, probability: 100, useProbability: false },
+            ]),
+            getCharacterLore: async () => [],
+            getChatLore: async () => [],
+            getPersonaLore: async () => [],
+            eventSource: { emit: async () => {} },
+            event_types: { WORLDINFO_ENTRIES_LOADED: 'WORLDINFO_ENTRIES_LOADED', WORLDINFO_SCAN_DONE: 'WORLDINFO_SCAN_DONE', WORLD_INFO_ACTIVATED: 'WORLD_INFO_ACTIVATED' },
+            getExtensionPromptByName: async () => '',
+            getTokenCountAsync: async (t) => String(t).length,
+            substituteParams: (s) => s,
+            getRegexedString: (s) => s,
+            regex_placement: { WORLD_INFO: 5 },
+            filterByInclusionGroups: () => {},
+            extension_prompt_roles: { SYSTEM: 0 },
+            shouldWIAddPrompt: true,
+            NOTE_MODULE_NAME: '2_floating_prompt',
+            chat_metadata: { note_position: 1, note_depth: 4, note_role: 0 },
+            metadata_keys: { position: 'note_position', depth: 'note_depth', role: 'note_role' },
+            extension_settings: { note: { allowWIScan: false } },
+            world_info_overflow_alert: false,
+            toastr: { warning: () => {} },
+            t: (s) => String(s),
+            world_info_depth: 2,
+            world_info_recursive: false,
+        });
+
+        vmModule.runInContext(
+            `${getSortedEntriesCode}\n${checkWorldInfoCode}\n${getWorldInfoPromptCode}\nglobalThis.getWorldInfoPrompt = getWorldInfoPrompt;`,
+            vmCtx,
+        );
+
+        // Two consecutive dry-runs must return full AN arrays + sources while leaving NOTE_MODULE_NAME untouched.
+        const dry1 = await vmCtx.getWorldInfoPrompt(['hello'], 4000, true, { trigger: 'normal' });
+        const dry2 = await vmCtx.getWorldInfoPrompt(['hello'], 4000, true, { trigger: 'normal' });
+        expect(dry1.anBefore).toEqual(['TOP_LORE']);
+        expect(dry1.anAfter).toEqual(['BOT_LORE']);
+        expect(dry1.promptEntrySources.anBefore.map(x => x.content)).toEqual(['TOP_LORE']);
+        expect(dry1.promptEntrySources.anAfter.map(x => x.content)).toEqual(['BOT_LORE']);
+        expect(dry2.anBefore).toEqual(['TOP_LORE']);
+        expect(setPromptCalls).toEqual([]);
+        expect(extensionPrompts['2_floating_prompt'].value).toBe('BASE');
+
+        // Real non-dry-run scan still injects ANTop + BASE + ANBottom into NOTE_MODULE_NAME.
+        await vmCtx.getWorldInfoPrompt(['hello'], 4000, false, { trigger: 'normal' });
+        expect(setPromptCalls.length).toBe(1);
+        expect(extensionPrompts['2_floating_prompt'].value).toBe('TOP_LORE\nBASE\nBOT_LORE');
+    });
+
+    test('R6: setAdditionalParameters and getAdditionalParameters reject Vertex AI source consistently', async () => {
+        const openaiPath = fileURLToPath(new URL('../public/scripts/openai.js', import.meta.url));
+        const openaiSource = fs.readFileSync(openaiPath, 'utf8');
+        const getAdditionalCode = extractJsFunction(openaiSource, 'export function getAdditionalParameters(');
+        const setAdditionalCode = extractJsFunction(openaiSource, 'export function setAdditionalParameters(');
+
+        const warnings = [];
+        const oaiSettings = {
+            chat_completion_source: 'vertexai',
+            additional_parameters: { vertexai: { include_body: 'stale: 1' } },
+        };
+        const vmModule = await import('node:vm');
+        const vmCtx = vmModule.createContext({
+            Object,
+            String,
+            oai_settings: oaiSettings,
+            chat_completion_sources: { VERTEXAI: 'vertexai', CUSTOM: 'custom', MAKERSUITE: 'makersuite' },
+            ADDITIONAL_PARAMETER_FIELDS: ['include_body', 'exclude_body', 'include_headers'],
+            toastr: { warning: (msg) => warnings.push(msg) },
+            customConnectionEdited: () => {},
+            renderAdditionalParametersSummary: () => {},
+            saveSettingsDebounced: () => {},
+        });
+        vmModule.runInContext(
+            `${getAdditionalCode}\n${setAdditionalCode}\nglobalThis.api = { getAdditionalParameters, setAdditionalParameters };`,
+            vmCtx,
+        );
+
+        expect(vmCtx.api.getAdditionalParameters(oaiSettings, 'vertexai')).toEqual({
+            include_body: '',
+            exclude_body: '',
+            include_headers: '',
+        });
+
+        vmCtx.api.setAdditionalParameters({ include_body: 'reasoning_effort: xhigh' }, 'vertexai');
+        expect(warnings.length).toBe(1);
+        expect(oaiSettings.additional_parameters.vertexai).toBeUndefined();
+
+        // Non-Vertex sources continue to store additional parameters normally.
+        vmCtx.api.setAdditionalParameters({ include_body: 'top_p: 0.9' }, 'makersuite');
+        expect(oaiSettings.additional_parameters.makersuite.include_body).toBe('top_p: 0.9');
     });
 });

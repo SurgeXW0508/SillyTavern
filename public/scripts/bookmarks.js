@@ -1,5 +1,6 @@
 import {
     characters,
+    chatLoadFailed,
     saveChat,
     system_message_types,
     syncSwipeToMes,
@@ -14,6 +15,7 @@ import {
     saveItemizedPrompts,
     setActiveGroup,
     getCurrentChatDetails,
+    watchChatLoads,
     withChatSaveLock,
 } from '../script.js';
 import { humanizedDateTime } from './RossAscends-mods.js';
@@ -70,7 +72,12 @@ function captureBookmarkOriginContext() {
         baseMetadata = { ...(chat_metadata ?? {}) };
     }
 
+    const isLoadStarted = watchChatLoads();
+
     const isStillActive = () => {
+        if (isLoadStarted()) {
+            return false;
+        }
         if (groupId) {
             const currentGroup = selected_group ? groups.find(x => x.id == selected_group) : null;
             return selected_group === groupId && (currentGroup?.chat_id ?? '') === sessionName;
@@ -287,8 +294,13 @@ export async function createBranch(mesId, { swipeId = null } = {}) {
         return `${cleanName} - Branch #${i}`;
     }
 
-    const lockResult = await withChatSaveLock(async () => {
+    const lockResult = await withChatSaveLock(async ({ isLockCurrent }) => {
         const existingChats = await getExistingChatNames(originContext);
+        if (!isLockCurrent() || chatLoadFailed) {
+            console.warn('Branch creation aborted because the chat save lock expired while loading existing chats.');
+            return null;
+        }
+
         const branchName = getUniqueName(mainChatName, (x) => existingChats.includes(x), { nameBuilder: buildBranchName, startIndex: 1 });
         if (!branchName) {
             console.error('Could not generate a unique branch name.');
@@ -307,11 +319,20 @@ export async function createBranch(mesId, { swipeId = null } = {}) {
                 baseMetadata: originContext.baseMetadata,
             });
 
-        return saved ? branchName : null;
+        if (!saved || !isLockCurrent()) {
+            return null;
+        }
+
+        return branchName;
     }, debounce_timeout.extended);
 
     if (!lockResult.acquired) {
         toastr.warning(t`Please wait until the chat is saved before creating a branch.`, t`Branch creation failed`);
+        return;
+    }
+
+    if (lockResult.timedOut) {
+        toastr.warning(t`Branch creation timed out before completion.`, t`Branch creation failed`);
         return;
     }
 
@@ -373,8 +394,11 @@ export async function createNewBookmark(mesId, { forceName = null } = {}) {
     // Mint a fresh integrity slug so the checkpoint is distinguishable from its parent (#5942)
     const newMetadata = { main_chat: mainChat, integrity: uuidv4() };
 
-    const lockResult = await withChatSaveLock(async () => {
-        return originContext.groupId
+    const lockResult = await withChatSaveLock(async ({ isLockCurrent }) => {
+        if (!isLockCurrent() || chatLoadFailed) {
+            return false;
+        }
+        const saved = originContext.groupId
             ? await saveGroupBookmarkChat(originContext.groupId, name, newMetadata, mesId, checkpointSnapshot, originContext.baseMetadata)
             : await saveChat({
                 chatName: name,
@@ -384,6 +408,7 @@ export async function createNewBookmark(mesId, { forceName = null } = {}) {
                 targetCharacter: originContext.character,
                 baseMetadata: originContext.baseMetadata,
             });
+        return Boolean(saved && isLockCurrent());
     }, debounce_timeout.extended);
 
     if (!lockResult.acquired) {
@@ -391,7 +416,10 @@ export async function createNewBookmark(mesId, { forceName = null } = {}) {
         return null;
     }
 
-    if (!lockResult.value) {
+    if (lockResult.timedOut || !lockResult.value) {
+        if (lockResult.timedOut) {
+            toastr.warning(t`Checkpoint creation timed out before completion.`, t`Create Checkpoint`);
+        }
         return null;
     }
 

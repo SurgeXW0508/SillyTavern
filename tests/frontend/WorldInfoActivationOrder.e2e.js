@@ -18,16 +18,26 @@ test('externally activated entries keep their lorebook priority and content', as
                 globalLore.push(external, regular);
             });
             await eventSource.emit(event_types.WORLDINFO_FORCE_ACTIVATE, [override]);
-            return checkWorldInfo([], maxContext, true);
+            // Personal fork suppresses WORLDINFO_ENTRIES_LOADED during dry-run; test external activation order on non-dry-run scan.
+            return checkWorldInfo([], maxContext, false);
         }
+
+        // Verify personal fork contract: dry-run suppresses WORLDINFO_ENTRIES_LOADED
+        let dryRunEventFired = false;
+        const dryRunListener = () => { dryRunEventFired = true; };
+        eventSource.on(event_types.WORLDINFO_ENTRIES_LOADED, dryRunListener);
+        await checkWorldInfo([], 4096, true);
+        eventSource.removeListener(event_types.WORLDINFO_ENTRIES_LOADED, dryRunListener);
+        const firedDuringDryRun = dryRunEventFired;
 
         const full = await scan(4096);
         // An entry fits only when its token count is strictly below the budget.
         const singleEntryTokens = Math.max(await getTokenCountAsync(regular.content + '\n'), await getTokenCountAsync(override.content + '\n'));
         const limited = await scan(Math.ceil((singleEntryTokens + 1) * 100 / world_info_budget));
-        return { contents: Array.from(full.allActivatedEntries, entry => entry.content), limitedPrompt: limited.worldInfoBefore };
+        return { dryRunEventFired: firedDuringDryRun, contents: Array.from(full.allActivatedEntries, entry => entry.content), limitedPrompt: limited.worldInfoBefore };
     });
 
+    expect(result.dryRunEventFired).toBe(false);
     expect(result.limitedPrompt).toBe('Regular entry.');
     expect(result.contents).toEqual(['Regular entry.', 'External override.']);
 });

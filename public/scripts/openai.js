@@ -5359,7 +5359,6 @@ function getGeminiMaxContext(model, isUnlocked) {
 
     /** @type {[RegExp, number][]} */
     const contextMap = [
-        [/gemini-4(?:[.-]|$)/, 1048576],
         [/gemini-2\.5-flash-image/, max_32k],
         [/gemini-3\.1-flash-image/, max_128k],
         [/gemini-3-pro-image/, max_64k],
@@ -6493,6 +6492,9 @@ export const ADDITIONAL_PARAMETER_FIELDS = Object.freeze(['include_body', 'exclu
  * @returns {{include_body: string, exclude_body: string, include_headers: string}} YAML text per field, empty if unset
  */
 export function getAdditionalParameters(settings = oai_settings, source = settings.chat_completion_source) {
+    if (source === chat_completion_sources.VERTEXAI) {
+        return { include_body: '', exclude_body: '', include_headers: '' };
+    }
     const stored = source === chat_completion_sources.CUSTOM
         ? { include_body: settings.custom_include_body, exclude_body: settings.custom_exclude_body, include_headers: settings.custom_include_headers }
         : settings.additional_parameters?.[source];
@@ -6509,6 +6511,19 @@ export function getAdditionalParameters(settings = oai_settings, source = settin
  * @param {string} [source] Chat Completion source, defaults to the selected one
  */
 export function setAdditionalParameters(values, source = oai_settings.chat_completion_source) {
+    if (source === chat_completion_sources.VERTEXAI) {
+        const hasNonEmptyValue = ADDITIONAL_PARAMETER_FIELDS.some(field => values[field] !== undefined && String(values[field] ?? '').trim() !== '');
+        if (oai_settings.additional_parameters && typeof oai_settings.additional_parameters === 'object') {
+            delete oai_settings.additional_parameters[source];
+        }
+        if (hasNonEmptyValue) {
+            toastr.warning('Vertex 使用个人原生请求协议，不支持 Additional Parameters，请在上方“Vertex 请求设置”中配置。', 'Vertex AI');
+        }
+        renderAdditionalParametersSummary();
+        saveSettingsDebounced();
+        return;
+    }
+
     const next = { ...getAdditionalParameters(oai_settings, source) };
     for (const field of ADDITIONAL_PARAMETER_FIELDS) {
         if (values[field] !== undefined) next[field] = String(values[field] ?? '');

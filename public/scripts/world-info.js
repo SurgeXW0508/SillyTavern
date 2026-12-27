@@ -23,6 +23,7 @@ import { renderTemplateAsync } from './templates.js';
 import { t } from './i18n.js';
 import { accountStorage } from './util/AccountStorage.js';
 import { BoundedTextCache } from './util/bounded-text-cache.js';
+import { createWorldInfoPersistence } from './util/world-info-persistence.js';
 import { getOrCreatePersonaDescriptor, setPersonaDescription, user_avatar } from './personas.js';
 import { CHARACTER_FILTER_STATES, CHARACTER_FILTER_TYPES, evaluateCharacterFilter, migrateCharacterFilter } from './world-info-character-filter.js';
 
@@ -91,20 +92,6 @@ export let world_info_use_group_scoring = false;
 export let world_info_character_strategy = world_info_insertion_strategy.character_first;
 export let world_info_budget_cap = 0;
 export let world_info_max_recursion_steps = 0;
-/** @type {Map<string, ReturnType<typeof setTimeout>>} */
-const pendingWorldSaveTimers = new Map();
-
-/**
- * Cancels any pending debounced save for a specific world info book.
- * @param {string} name World info name
- */
-function cancelPendingWorldSave(name) {
-    const timer = pendingWorldSaveTimers.get(name);
-    if (timer !== undefined) {
-        clearTimeout(timer);
-        pendingWorldSaveTimers.delete(name);
-    }
-}
 const saveSettingsDebounced = debounce(() => {
     Object.assign(world_info, { globalSelect: selected_world_info });
     saveSettings();
@@ -1329,7 +1316,10 @@ function registerWorldInfoSlashCommands() {
         // Make sure the name is unique
         newName = getUniqueName(newName, world_names.includes.bind(world_names));
 
-        await createNewWorldInfo(newName);
+        const created = await createNewWorldInfo(newName);
+        if (!created) {
+            throw new Error(`Failed to create World Info "${newName}"`);
+        }
         return newName;
     }
 
@@ -2498,8 +2488,15 @@ async function displayWorldEntries(name, data, navigation = navigation_option.no
             return;
         }
 
+        // Selected world_info automatically refreshes
+        const deleted = await deleteWorldInfo(name);
+        if (!deleted) {
+            return;
+        }
+
         if (world_info.charLore) {
-            world_info.charLore.forEach((charLore, index) => {
+            for (let index = world_info.charLore.length - 1; index >= 0; index--) {
+                const charLore = world_info.charLore[index];
                 if (charLore.extraBooks?.includes(name)) {
                     const tempCharLore = charLore.extraBooks.filter((e) => e !== name);
                     if (tempCharLore.length === 0) {
@@ -2508,13 +2505,10 @@ async function displayWorldEntries(name, data, navigation = navigation_option.no
                         charLore.extraBooks = tempCharLore;
                     }
                 }
-            });
+            }
 
             saveSettingsDebounced();
         }
-
-        // Selected world_info automatically refreshes
-        await deleteWorldInfo(name);
     });
 
     // Before printing the WI, we check if we should enable/disable search sorting
@@ -4548,58 +4542,61 @@ export function createWorldInfoEntry(_name, data) {
     return newEntry;
 }
 
-async function _save(name, data) {
-    // Prevent double saving for this book if both immediate and debounced save are called
-    cancelPendingWorldSave(name);
-
+async function _save(name, data, serializedPayload = null) {
+    const body = serializedPayload ?? JSON.stringify({ name: name, data: data });
     const response = await fetch('/api/worldinfo/edit', {
         method: 'POST',
         headers: getRequestHeaders(),
-        body: JSON.stringify({ name: name, data: data }),
+        body,
     });
     if (!response.ok) {
-        worldInfoCache.delete(name);
         console.error(`[WI] Failed to save world info "${name}": HTTP ${response.status}`);
-        return;
+        return false;
     }
-    await eventSource.emit(event_types.WORLDINFO_UPDATED, name, data);
+    return true;
 }
+
+const worldInfoPersistence = createWorldInfoPersistence({
+    onSave: (name, data, payload) => _save(name, data, payload),
+    onSaveSuccess: async (name, data) => {
+        await eventSource.emit(event_types.WORLDINFO_UPDATED, name, data);
+    },
+    onSaveFailure: (name, _data, { isLatest, error }) => {
+        if (isLatest) {
+            worldInfoCache.delete(name);
+        }
+        if (error) {
+            console.error(`[WI] Failed to save world info "${name}":`, error);
+        }
+        toastr.error(t`Failed to save World Info "${name}". Your unsaved changes remain in the editor; please retry saving.`, t`World Info Save Failed`);
+    },
+    onCacheSet: (name, data) => {
+        worldInfoCache.set(name, data);
+    },
+    onCacheDelete: (name) => {
+        worldInfoCache.delete(name);
+    },
+    debounceMs: debounce_timeout.relaxed,
+});
 
 
 /**
  * Saves the world info
  *
- * This will also refresh the `worldInfoCache`.
- * Note, for performance reasons the saved cache will not make a deep clone of the data.
- * It is your responsibility to not modify the saved data object after calling this function, or there will be data inconsistencies.
- * Call `loadWorldInfoData` or query directly from cache if you need the object again.
+ * This will also refresh the `worldInfoCache` with an immutable snapshot.
+ * Operations on the same book are serialized so older writes cannot overwrite newer ones.
  *
  * @param {string} name - The name of the world info
  * @param {any} data - The data to be saved
  * @param {boolean} [immediately=false] - Whether to save immediately or use debouncing
- * @return {Promise<void>} A promise that resolves when the world info is saved
+ * @return {Promise<boolean>} True if saved (or scheduled when debounced), false if saving failed or was cancelled
  */
 export async function saveWorldInfo(name, data, immediately = false) {
     if (!name || !data) {
-        return;
+        return false;
     }
 
-    // Update cache immediately, so any future call can pull from this
-    worldInfoCache.set(name, data);
-
-    if (immediately) {
-        return await _save(name, data);
-    }
-
-    cancelPendingWorldSave(name);
-    const timer = setTimeout(() => {
-        pendingWorldSaveTimers.delete(name);
-        void _save(name, data).catch((error) => {
-            worldInfoCache.delete(name);
-            console.error(`[WI] Failed to save world info "${name}":`, error);
-        });
-    }, debounce_timeout.relaxed);
-    pendingWorldSaveTimers.set(name, timer);
+    return await worldInfoPersistence.save(name, data, { immediately });
 }
 
 async function renameWorldInfo(name, data) {
@@ -4618,9 +4615,21 @@ async function renameWorldInfo(name, data) {
     const entryPreviouslySelected = selected_world_info.findIndex((e) => e === oldName);
     const retargetPersonaLore = power_user.persona_description_lorebook === oldName;
 
-    cancelPendingWorldSave(oldName);
-    await saveWorldInfo(newName, data, true);
-    await deleteWorldInfo(oldName);
+    const savedNew = await saveWorldInfo(newName, data, true);
+    if (!savedNew) {
+        toastr.error(t`Rename aborted because saving "${newName}" failed. Original "${oldName}" was kept.`, t`Rename World Info`);
+        return;
+    }
+
+    const deletedOld = await deleteWorldInfo(oldName);
+    if (!deletedOld) {
+        await updateWorldInfoList();
+        toastr.warning(
+            t`Saved renamed World Info as "${newName}", but deleting "${oldName}" failed. Both copies were kept to prevent data loss.`,
+            t`Rename World Info`,
+        );
+        return;
+    }
 
     await updateWorldInfoLinks(oldName, newName, { retargetPersonaLore });
 
@@ -4762,22 +4771,22 @@ export async function deleteWorldInfo(worldInfoName) {
         return false;
     }
 
-    cancelPendingWorldSave(worldInfoName);
-
-    const response = await fetch('/api/worldinfo/delete', {
-        method: 'POST',
-        headers: getRequestHeaders(),
-        body: JSON.stringify({ name: worldInfoName }),
+    const deleted = await worldInfoPersistence.deleteBook(worldInfoName, async (name) => {
+        const response = await fetch('/api/worldinfo/delete', {
+            method: 'POST',
+            headers: getRequestHeaders(),
+            body: JSON.stringify({ name }),
+        });
+        if (!response.ok) {
+            console.error(`[WI] Failed to delete world info "${name}": HTTP ${response.status}`);
+            return false;
+        }
+        return true;
     });
 
-    if (!response.ok) {
+    if (!deleted) {
+        toastr.error(t`Failed to delete World Info "${worldInfoName}".`, t`Delete World Info`);
         return false;
-    }
-
-    cancelPendingWorldSave(worldInfoName);
-
-    if (worldInfoCache.has(worldInfoName)) {
-        worldInfoCache.delete(worldInfoName);
     }
 
     const existingWorldIndex = selected_world_info.findIndex((e) => e === worldInfoName);
@@ -4877,7 +4886,10 @@ export async function createNewWorldInfo(worldName, { interactive = false } = {}
         return false;
     }
 
-    await saveWorldInfo(worldName, worldInfoTemplate, true);
+    const saved = await saveWorldInfo(worldName, worldInfoTemplate, true);
+    if (!saved) {
+        return false;
+    }
     await updateWorldInfoList();
 
     const selectedIndex = world_names.indexOf(worldName);
@@ -5732,7 +5744,7 @@ export async function checkWorldInfo(chat, maxContext, isDryRun, globalScanData 
         outlets: WIOutletSources,
     };
 
-    if (shouldWIAddPrompt) {
+    if (!isDryRun && shouldWIAddPrompt) {
         const originalAN = context.extensionPrompts[NOTE_MODULE_NAME]?.value ?? '';
         const ANWithWI = `${ANTopEntries.join('\n')}\n${originalAN}\n${ANBottomEntries.join('\n')}`.replace(/(^\n)|(\n$)/g, '');
         context.setExtensionPrompt(NOTE_MODULE_NAME, ANWithWI, chat_metadata[metadata_keys.position], chat_metadata[metadata_keys.depth], extension_settings.note.allowWIScan, chat_metadata[metadata_keys.role]);
@@ -6221,7 +6233,10 @@ export async function importEmbeddedWorldInfo(skipPopup = false) {
 
     const convertedBook = convertCharacterBook(characters[chid].data.character_book);
 
-    await saveWorldInfo(bookName, convertedBook, true);
+    const saved = await saveWorldInfo(bookName, convertedBook, true);
+    if (!saved) {
+        return;
+    }
     await updateWorldInfoList();
     $('#character_world').val(bookName).trigger('change');
 
@@ -6521,18 +6536,30 @@ export async function moveWorldInfoEntry(sourceName, targetName, uid, { deleteOr
 
         targetData.entries[newUid] = entryToMove;
 
+        const targetSaved = await saveWorldInfo(targetName, targetData, true);
+        if (!targetSaved) {
+            delete targetData.entries[newUid];
+            toastr.error(deleteOriginal
+                ? t`Failed to save target lorebook '${targetName}'. Original entry in '${sourceName}' was kept.`
+                : t`Failed to save copied entry to '${targetName}'.`);
+            return false;
+        }
+        console.debug(`[WI Move] Saved target lorebook '${targetName}'.`);
+
         if (deleteOriginal) {
             delete sourceData.entries[entryUidString];
             // Remove from originalData if it exists
             deleteWIOriginalDataValue(sourceData, entryUidString);
             // TODO: setWIOriginalDataValue
             console.debug(`[WI Move] Removed entry UID ${entryUidString} from source '${sourceName}'.`);
-        }
 
-        await saveWorldInfo(targetName, targetData, true);
-        console.debug(`[WI Move] Saved target lorebook '${targetName}'.`);
-        await saveWorldInfo(sourceName, sourceData, true);
-        console.debug(`[WI Move] Saved source lorebook '${sourceName}'.`);
+            const sourceSaved = await saveWorldInfo(sourceName, sourceData, true);
+            if (!sourceSaved) {
+                toastr.warning(t`Entry was saved to '${targetName}', but removing the original from '${sourceName}' failed. Both copies were kept to prevent data loss.`);
+                return false;
+            }
+            console.debug(`[WI Move] Saved source lorebook '${sourceName}'.`);
+        }
 
         console.log(`[WI Move] ${entryToMove.comment} ${deleteOriginal ? 'moved' : 'copied'} successfully to '${targetName}'.`);
 

@@ -4879,6 +4879,9 @@ export async function Generate(type, { automatic_trigger, force_name2, quiet_pro
 
     // Set non-WI AN
     setFloatingPrompt();
+    const dryRunOriginalAN = dryRun && extension_prompts[NOTE_MODULE_NAME]
+        ? { ...extension_prompts[NOTE_MODULE_NAME] }
+        : null;
 
     // Add WI to prompt (and also inject WI to AN value via hijack)
     // Make quiet prompt available for WIAN
@@ -4894,7 +4897,12 @@ export async function Generate(type, { automatic_trigger, force_name2, quiet_pro
         creatorNotes: creatorNotes,
         trigger: GENERATION_TYPE_TRIGGERS.includes(type) ? type : 'normal',
     };
-    const { worldInfoString, worldInfoBefore, worldInfoAfter, worldInfoExamples, worldInfoDepth, outletEntries } = await getWorldInfoPrompt(chatForWI, this_max_context, dryRun, globalScanData);
+    const { worldInfoString, worldInfoBefore, worldInfoAfter, worldInfoExamples, worldInfoDepth, anBefore, anAfter, outletEntries } = await getWorldInfoPrompt(chatForWI, this_max_context, dryRun, globalScanData);
+    if (dryRun && shouldWIAddPrompt && (anBefore.length > 0 || anAfter.length > 0)) {
+        const originalAN = extension_prompts[NOTE_MODULE_NAME]?.value ?? '';
+        const ANWithWI = `${anBefore.join('\n')}\n${originalAN}\n${anAfter.join('\n')}`.replace(/(^\n)|(\n$)/g, '');
+        setExtensionPrompt(NOTE_MODULE_NAME, ANWithWI, chat_metadata[metadata_keys.position], chat_metadata[metadata_keys.depth], extension_settings.note.allowWIScan, chat_metadata[metadata_keys.role]);
+    }
     setExtensionPrompt(inject_ids.QUIET_PROMPT, '', extension_prompt_types.IN_PROMPT, 0, true);
 
     // Add message example WI
@@ -5580,6 +5588,9 @@ export async function Generate(type, { automatic_trigger, force_name2, quiet_pro
     await eventSource.emit(event_types.GENERATE_AFTER_DATA, generate_data, dryRun);
 
     if (dryRun) {
+        if (dryRunOriginalAN) {
+            extension_prompts[NOTE_MODULE_NAME] = dryRunOriginalAN;
+        }
         return Promise.resolve();
     }
 
@@ -7777,6 +7788,8 @@ export async function saveChat({ chatName, withMetadata, mesId, force = false, c
         new_chat: Boolean(newChat),
     });
 
+    const isEntryLockStale = () => entryLockToken !== 0 && activeSaveLockToken !== entryLockToken;
+
     const postChatSave = async (body) => {
         const saveChatRequest = await compressRequest({
             method: 'POST',
@@ -7784,11 +7797,18 @@ export async function saveChat({ chatName, withMetadata, mesId, force = false, c
             headers: getRequestHeaders(),
             body,
         });
+        if (chatLoadFailed || isEntryLockStale()) {
+            console.warn('Chat save lock expired before the save request was sent; aborting stale save.');
+            return null;
+        }
         return await fetch('/api/chats/save', saveChatRequest);
     };
 
     try {
         const result = await postChatSave(initialBody);
+        if (!result) {
+            return false;
+        }
 
         if (result.ok) {
             return true;
@@ -7822,7 +7842,7 @@ export async function saveChat({ chatName, withMetadata, mesId, force = false, c
         }
 
         // Reject stale overwrite confirmation after the save lock timed out or a load error occurred.
-        if (chatLoadFailed || (entryLockToken !== 0 && activeSaveLockToken !== entryLockToken)) {
+        if (chatLoadFailed || isEntryLockStale()) {
             console.warn('Chat save lock expired before the overwrite was confirmed; aborting stale overwrite.');
             return false;
         }
@@ -7836,6 +7856,9 @@ export async function saveChat({ chatName, withMetadata, mesId, force = false, c
 
         const retryBody = JSON.stringify({ ...JSON.parse(initialBody), force: true });
         const retryResult = await postChatSave(retryBody);
+        if (!retryResult) {
+            return false;
+        }
         if (!retryResult.ok) {
             throw new Error(retryResult.statusText);
         }

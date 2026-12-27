@@ -683,14 +683,19 @@ function resetSelectedGroup() {
 /**
  * Posts a serialized group chat payload to `/api/chats/group/save`.
  * @param {string} body Serialized JSON request body
- * @returns {Promise<Response>}
+ * @param {(() => boolean)|null} [isStale=null] Optional staleness check evaluated after async compression
+ * @returns {Promise<Response|null>}
  */
-async function postGroupChatSave(body) {
+async function postGroupChatSave(body, isStale = null) {
     const saveGroupChatRequest = await compressRequest({
         method: 'POST',
         headers: getRequestHeaders(),
         body,
     });
+    if (typeof isStale === 'function' && isStale()) {
+        console.warn('Group chat save lock expired before the save request was sent; aborting stale save.');
+        return null;
+    }
     return await fetch('/api/chats/group/save', saveGroupChatRequest);
 }
 
@@ -707,8 +712,13 @@ async function postGroupChatSave(body) {
  */
 async function sendBoundGroupChatSave(initialBody, { force = false, newChat = false, isChatChanged = null, toastTitle = t`Group Chat could not be saved` } = {}) {
     const entryLockToken = getActiveSaveLockToken();
+    const isEntryLockStale = () => entryLockToken !== 0 && getActiveSaveLockToken() !== entryLockToken;
+    const isStaleBeforeSend = () => chatLoadFailed || isEntryLockStale();
     try {
-        const response = await postGroupChatSave(initialBody);
+        const response = await postGroupChatSave(initialBody, isStaleBeforeSend);
+        if (!response) {
+            return false;
+        }
         if (response.ok) {
             return true;
         }
@@ -743,7 +753,7 @@ async function sendBoundGroupChatSave(initialBody, { force = false, newChat = fa
         }
 
         // Reject stale overwrite confirmation after the save lock timed out or a load error occurred.
-        if (chatLoadFailed || (entryLockToken !== 0 && getActiveSaveLockToken() !== entryLockToken)) {
+        if (isStaleBeforeSend()) {
             console.warn('Group chat save lock expired before the overwrite was confirmed; aborting stale overwrite.');
             return false;
         }
@@ -756,7 +766,10 @@ async function sendBoundGroupChatSave(initialBody, { force = false, newChat = fa
         }
 
         const retryBody = JSON.stringify({ ...JSON.parse(initialBody), force: true });
-        const retryResponse = await postGroupChatSave(retryBody);
+        const retryResponse = await postGroupChatSave(retryBody, isStaleBeforeSend);
+        if (!retryResponse) {
+            return false;
+        }
         if (!retryResponse.ok) {
             toastr.error(t`Check the server connection and reload the page to prevent data loss.`, toastTitle);
             console.error('Group chat could not be saved', retryResponse);
@@ -800,6 +813,7 @@ async function saveGroupChat(groupId, shouldSaveGroup, force = false, newChat = 
         console.warn('Group chat_id not found', groupId);
         return false;
     }
+    const entryLockToken = getActiveSaveLockToken();
     const isLoadStarted = watchChatLoads();
     const isChatChanged = () => selected_group !== groupId || group.chat_id !== chatId || isLoadStarted();
     group.date_last_chat = Date.now();
@@ -823,6 +837,11 @@ async function saveGroupChat(groupId, shouldSaveGroup, force = false, newChat = 
         toastTitle: t`Group Chat could not be saved`,
     });
     if (!saved) {
+        return false;
+    }
+
+    if (entryLockToken !== 0 && getActiveSaveLockToken() !== entryLockToken) {
+        console.warn('Group chat save lock expired before post-save group update; skipping stale editGroup.');
         return false;
     }
 
@@ -2586,11 +2605,17 @@ export async function saveGroupBookmarkChat(groupId, name, metadata, mesId, chat
         force: false,
     });
 
+    const entryLockToken = getActiveSaveLockToken();
     const saved = await sendBoundGroupChatSave(initialBody, {
         force: false,
         toastTitle: t`Group chat could not be saved`,
     });
     if (!saved) {
+        return false;
+    }
+
+    if (chatLoadFailed || (entryLockToken !== 0 && getActiveSaveLockToken() !== entryLockToken)) {
+        console.warn('Group bookmark save lock expired before group metadata update; skipping stale editGroup.');
         return false;
     }
 
