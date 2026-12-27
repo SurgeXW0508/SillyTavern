@@ -59,7 +59,7 @@ Release资产是不可变的发行记录，已发布版本的历史资产与Tag�
 - WorkingDir：`<NAS_ST_COMPOSE_DIR>`（原 Compose 项目所在目录，日常 GUI 更新无需手输宿主机绝对路径）
 - ConfigFiles：`<NAS_ST_COMPOSE_DIR>/docker-compose.yml`
 
-生产 Compose 使用固定 GHCR Digest，而不是浮动标签。后续 ST Runtime 更新可以完全通过飞牛 Docker 图形界面完成，不需要 SSH 登录 NAS。
+生产 Compose 使用固定 GHCR Digest，而不是浮动标签。纯 ST Runtime 镜像切换可通过飞牛 Docker 图形界面完成；凡涉及命令行检查、备份或柏宝库 Git 更新，**一律通过 SSH 登录 NAS 后直接粘贴执行 `sudo docker exec sillytavern ...`**，不要使用飞牛 OS 自带的 Docker Web 容器终端（其无法直接复制粘贴命令）。
 
 ### 正常更新步骤
 
@@ -102,9 +102,9 @@ Config file:     <NAS_ST_COMPOSE_DIR>/docker-compose.yml
 ## Companion Plugin 更新入口
 
 - **柏宝箱**：通过 SillyTavern 第三方扩展管理器更新当前 `personal/stable` 分支，然后完整刷新浏览器。它是独立挂载的前端 Git Extension，不需要重建 ST 镜像（注意：柏宝库默认开启扩展管理接管，若出现 `LOCAL_CHANGES` / `DIVERGED` / `DETACHED_HEAD` 提示，切勿点击“强制更新”，先核对 `origin` 与 `personal/stable` 跟踪关系）。详细流程见 [ST-BaiBai-Tools Personal Maintenance](https://github.com/SurgeXW0508/ST-BaiBai-Tools/blob/personal/stable/docs/PERSONAL_MAINTENANCE.md)。
-- **柏宝库**：它是独立挂载的 Server Plugin，不属于前端扩展更新按钮。NAS 已完成一次性分支整理；日常在飞牛 Docker 的 `sillytavern` 容器终端中对固定容器路径 `/home/node/app/plugins/baibaoku` 执行定向 `git pull --ff-only origin personal/stable`，再通过图形界面重启容器（或随 ST Compose 新镜像一并重新部署重启）。不要用会遍历所有插件的全局更新命令。详细流程见 [BaiBaoKu Personal Maintenance](https://github.com/SurgeXW0508/baibaoku/blob/personal/stable/docs/PERSONAL_MAINTENANCE.md)。
+- **柏宝库**：它是独立挂载的 Server Plugin，不属于前端扩展更新按钮。NAS 已完成一次性分支整理；日常**通过 SSH 登录 NAS** 对固定容器路径 `/home/node/app/plugins/baibaoku` 执行定向 `sudo docker exec sillytavern git -C /home/node/app/plugins/baibaoku pull --ff-only origin personal/stable`，再重启容器（或随 ST Compose 新镜像一并重新部署重启）。不要使用无法复制粘贴的飞牛 Docker Web 容器终端，也不要用会遍历所有插件的全局更新命令。详细流程见 [BaiBaoKu Personal Maintenance](https://github.com/SurgeXW0508/baibaoku/blob/personal/stable/docs/PERSONAL_MAINTENANCE.md)。
 
-正常维护不需要 SSH 登录。飞牛 Docker 容器终端只用于柏宝库这类 Server Plugin 的定向 Git 更新；重启和 Compose 镜像切换均通过飞牛图形界面完成。
+命令行维护与备份（包括世界书升级前统计、柏宝库更新、`verify-stack.py` 核验等）一律优先通过 **SSH 登录 NAS** 粘贴执行 `sudo docker exec sillytavern ...`，避免使用飞牛 OS 自带且无法复制粘贴的 Docker Web 容器终端；Compose 镜像 Digest 切换和重启可通过飞牛图形界面完成。
 
 仓库已有的可选只读入口如下：
 
@@ -118,7 +118,7 @@ python3 verify-stack.py --stack validated-stack.json --config nas-paths.json
 
 ## Current + Previous与恢复边界
 
-以后每次成功升级，记录当前与上一个已验证正式Personal镜像的Digest、Validated Stack、实际插件SHA及相应配置。待 `v1.19.0-personal.3` 在 NAS 完成实机切换验收后，`v1.19.0-personal.1`（Digest `sha256:22973f7169fa694a0894b054e2b754ccf0ea881703d32a011e473c79c87ac740`）将转为 `previous_verified_personal_release` 回滚锚点，届时用户可按 Current + Previous 规则轮换旧官方 `1.19.0` 镜像。
+以后每次成功升级，记录当前与上一个已验证正式Personal镜像的Digest、Validated Stack、实际插件SHA及相应配置。待 `v1.20.1-personal.1` 在 NAS 完成实机切换验收后，`v1.19.0-personal.1`（Digest `sha256:22973f7169fa694a0894b054e2b754ccf0ea881703d32a011e473c79c87ac740`）将转为 `previous_verified_personal_release` 回滚锚点，届时用户可按 Current + Previous 规则轮换旧官方 `1.19.0` 镜像。
 
 Runtime故障优先回到上一个已验证镜像，同时确认Tools/BaiBaoKu与该组合一致；插件有漂移时需恢复相应代码/配置，不能只回滚ST留下新Hook/Branch。数据恢复与Runtime回滚分开，不自动覆盖聊天数据。
 
@@ -129,9 +129,9 @@ Runtime故障优先回到上一个已验证镜像，同时确认Tools/BaiBaoKu�
 | 现状 | 后续责任与范围 |
 | --- | --- |
 | Candidate镜像和临时目录尚未清理 | 用户在独立NAS清理任务中确认具体资产，不在开发分支处理 |
-| 官方1.19.0回滚镜像仍保留 | 待 `v1.19.0-personal.3` 实机验收通过后，由用户按 Current/Previous 规则评估轮换 |
+| 官方1.19.0回滚镜像仍保留 | 待 `v1.20.1-personal.1` 实机验收通过后，由用户按 Current/Previous 规则评估轮换 |
 | 完整目录备份仍保留 | 由用户按需自行保留管理；镜像回滚不自动覆盖用户数据 |
-| 真实 Google API 新特性与部分能力待线上核验 | 部署 `v1.19.0-personal.3` 后重点顺手核验 Gemini 4 前缀变化签名重放（`prefixMismatchBehavior=DROP`）与 `4H Flex` |
+| 真实 Google API 新特性与部分能力待线上核验 | 部署 `v1.20.1-personal.1` 后重点顺手核验 Gemini 4 / Helium（`neon`/`helium`）、`prefixMismatchBehavior=DROP` 与 `Flex` |
 
 补充结案说明（2026-11-13 / 2026-11-14）：飞牛Compose GUI更新流程与柏宝库NAS Git跟踪关系（`personal/stable`）均已确认落地；公开仓库现行文档中的宿主机存储池绝对路径与具体组网工具名已收敛为泛化占位描述（容器名 `sillytavern`、Compose 项目名 `sillytavern`、相对挂载 `./config` 等及容器内路径 `/home/node/app/...` 保持精确不变，零损部署可操作性）；启动日志`listen is enabled but private request filter is disabled`经确认NAS酒馆仅通过内网/专用组网单人自用、无公网暴露，属于容器端口映射的预期状态，不再列为安全待办；Backrest备份事项不再作为Pending跟踪。临时资产保持保留，Production Baseline的`cleanup_allowed`继续为`false`；未经明确授权不删除任何文件、镜像或备份。
 
@@ -145,4 +145,5 @@ Runtime故障优先回到上一个已验证镜像，同时确认Tools/BaiBaoKu�
 4. **Shalistera Core 性能二次吸收（8 项零持久缓存热路径优化）**（2026-11-14，`stage/core-perf-intake` → `release`，阶段 Runtime `28797486`）。
 5. **Vertex Gemini 4 `Carbon` / `Hydrogen` 型号能力表、共享预设参数忽略与前缀变化思考签名 `DROP` 重放加固**（2026-11-14，`stage/vertex-gemini4-models` → `release`，Runtime `9817c0e6de8647f6519b5cc2fc583df3070c4053`，发布为 `v1.19.0-personal.2`）。
 6. **世界书 `getWorldInfoPrompt` 私有激活集合 `allActivatedEntries` 与平行纯数据 `promptEntrySources` 来源透传**（2026-11-21，`stage/worldinfo-prompt-activated-entries` → `release`，冻结 Runtime `6710d78edcaf5ef837992818fb3b8d5c60214ada`，两个柏宝仓库保持 0 改动）。
-7. **`v1.19.0-personal.3` 正式版本发布**（2026-11-21）：按用户授权合入 `release` 并更新 `personal-release.json`（配对不变的 `ST-BaiBai-Tools@84345b9ac394a093bb89d8251ab197335f8f0b5b` 与 `baibaoku@0f8bd4d167713234ed2b9a56a62b4b37bcaea610`），由 GitHub Actions `Personal Release` 流水线构建多架构 GHCR 镜像与不可变 `validated-stack.json` 发行资产，交由用户在飞牛 NAS 执行切换。
+7. **`v1.19.0-personal.3` 正式版本发布**（2026-11-21）：冻结 Runtime `6710d78edcaf5ef837992818fb3b8d5c60214ada`（未在 NAS 切换，由后续 `v1.20.1-personal.1` 替代跳过）。
+8. **`v1.20.1-personal.1` 三仓联动升级正式发布**（2026-12-27）：基于官方 `SillyTavern 1.20.1`（`591f1ebe6`），冻结 Runtime `28235e643706378369344607f843d19915073d34`，Release 提交 `b45d479ad789ddacd0504fdc71a92a47a5219c23`，配对 `ST-BaiBai-Tools` `1.2.1`（`personal/stable@230d26bcd70e4307e345b74595bfbbac7a4dcb25`）与 `baibaoku` `0.7.5`（`personal/stable@162c56a5fe8e1967cf269f2718d5f5dd33637ebe`）；GitHub Actions `Personal Release`（run `52081821426`）构建并发布不可变 GHCR 镜像 `ghcr.io/surgexw0508/sillytavern-personal@sha256:a39c2237d1005cc6b27bc676fc35984a2576eb89632c25c2e48b38f43d9dbafd`。

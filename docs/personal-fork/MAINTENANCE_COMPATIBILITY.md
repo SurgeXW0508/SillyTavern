@@ -288,13 +288,13 @@ Owner Review：本轮只改变维护记录和交接文档，没有能力实现�
 
 柏宝库位于独立挂载目录`<NAS_ST_COMPOSE_DIR>/plugins/baibaoku`（容器内`/home/node/app/plugins/baibaoku`），不在ST镜像内。更新它不需要重新构建Docker镜像，但必须重启SillyTavern Server。
 
-一次性完成NAS remote/branch整理后，日常更新通过飞牛Docker图形界面打开`sillytavern`容器终端，先核验工作区、origin和当前分支，再定向执行：
+一次性完成NAS remote/branch整理后，日常更新**通过SSH登录NAS直接复制粘贴命令**（不要使用无法复制粘贴的飞牛Docker Web容器终端），先核验工作区、origin和当前分支，再定向执行：
 
 ```bash
-git -C /home/node/app/plugins/baibaoku status --short --branch
-git -C /home/node/app/plugins/baibaoku remote -v
-git -C /home/node/app/plugins/baibaoku branch --show-current
-git -C /home/node/app/plugins/baibaoku pull --ff-only origin personal/stable
+sudo docker exec sillytavern git -C /home/node/app/plugins/baibaoku status --short --branch
+sudo docker exec sillytavern git -C /home/node/app/plugins/baibaoku remote -v
+sudo docker exec sillytavern git -C /home/node/app/plugins/baibaoku branch --show-current
+sudo docker exec sillytavern git -C /home/node/app/plugins/baibaoku pull --ff-only origin personal/stable
 ```
 
 只有工作区干净、当前分支为`personal/stable`、origin指向个人Fork时才允许执行。依赖manifest/lockfile确实变化时，才按仓库安装说明执行生产依赖安装；之后通过飞牛Docker图形界面重启容器，并验证`/api/plugins/baibaoku/v1/status`及本次受影响功能。
@@ -343,7 +343,7 @@ Decision：三个仓库统一采用“上游同步镜像 → 独立审查 → �
 
 - SillyTavern：`upstream/release`保持官方同步，`release`承载个人生产代码。NAS使用飞牛OS正式管理的Compose项目`sillytavern`，固定GHCR Digest；更新时通过飞牛Compose GUI修改完整Digest并重新部署，不使用latest。
 - 柏宝箱：个人Fork的`main`只同步原作者，`personal/stable`是唯一部署分支。NAS的origin指向个人Fork，酒馆扩展管理器只更新当前分支对应的`origin/<branch>`，因此只有推进个人stable后才会提示生产更新。
-- 柏宝库：个人Fork的`main`只同步原作者，`personal/stable`是唯一生产分支。NAS已完成一次性整理，`origin`指向个人Fork、`upstream`指向原作者，当前跟踪`origin/personal/stable`。日常更新使用飞牛Docker容器终端中的定向Git更新，然后通过GUI重启容器；不使用会更新全部Server Plugins的全局脚本。
+- 柏宝库：个人Fork的`main`只同步原作者，`personal/stable`是唯一生产分支。NAS已完成一次性整理，`origin`指向个人Fork、`upstream`指向原作者，当前跟踪`origin/personal/stable`。日常更新通过SSH登录NAS执行`sudo docker exec sillytavern git -C /home/node/app/plugins/baibaoku pull --ff-only origin personal/stable`（避免使用无法复制粘贴的飞牛Docker Web容器终端），然后重启容器；不使用会更新全部Server Plugins的全局脚本。
 - 三仓库的详细安装、更新、依赖、重启、回滚步骤分别见[Release Operations](PERSONAL_RELEASE_OPERATIONS.md)、[柏宝箱 Runbook](https://github.com/SurgeXW0508/ST-BaiBai-Tools/blob/personal/stable/docs/PERSONAL_MAINTENANCE.md)和[柏宝库 Runbook](https://github.com/SurgeXW0508/baibaoku/blob/personal/stable/docs/PERSONAL_MAINTENANCE.md)。
 
 交接规则：仅在**大阶段或完整大功能节点收口**（已具备评估部署价值，或用户主动询问发布/部署）时提供NAS部署交接，说明变更是否影响NAS Runtime、是否已进入生产分支/Release、NAS当前与目标commit或Digest，并询问用户是否现在更新NAS；中间讨论、小功能子步骤、候选修复迭代或用户已明确延后统一发版的阶段内不重复附带NAS更新提示。任何情况下不得自动发布、切换Digest、更新插件、重启容器或修改生产数据；部署必须得到用户明确授权。
