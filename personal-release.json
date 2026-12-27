@@ -1,45 +1,49 @@
 {
   "schema_version": 1,
-  "version": "1.19.0-personal.3",
-  "tag": "v1.19.0-personal.3",
-  "runtime_commit": "6710d78edcaf5ef837992818fb3b8d5c60214ada",
+  "version": "1.20.1-personal.1",
+  "tag": "v1.20.1-personal.1",
+  "runtime_commit": "28235e643706378369344607f843d19915073d34",
   "official_upstream": {
     "repository": "SillyTavern/SillyTavern",
     "branch": "release",
-    "commit": "06bde939fb1e9c4c8d8641d810f0a916b5bce127"
+    "commit": "591f1ebe607ef8939317be695b4c6235b98ae4fc"
   },
   "image_repository": "ghcr.io/surgexw0508/sillytavern-personal",
   "tools": {
     "repository": "SurgeXW0508/ST-BaiBai-Tools",
     "branch": "personal/stable",
-    "commit": "84345b9ac394a093bb89d8251ab197335f8f0b5b",
-    "runtime_commit": "1e8d5a818e19c7deafee42808aa39033c25170a1",
-    "version": "1.2.0",
-    "runtime_tree_sha256": "ad8bb472e64362e499e983bf4279c462493ba0d546fa4d16072b7ddbea723725",
+    "commit": "230d26bcd70e4307e345b74595bfbbac7a4dcb25",
+    "runtime_commit": "a541a46ec3c8f344aaee552036581bf4fc1e06d4",
+    "version": "1.2.1",
+    "runtime_tree_sha256": "a88b551cf41e90200231606a1ae914c10f89c2f866fdd1865500479540934284",
     "excluded_document": "AGENTS.md",
     "save_generate": "not_assembled"
   },
   "baibaoku": {
     "repository": "SurgeXW0508/baibaoku",
     "branch": "personal/stable",
-    "commit": "0f8bd4d167713234ed2b9a56a62b4b37bcaea610",
-    "runtime_commit": "e9d95265c77187446177e839a2b97975ebb2aa0d",
-    "version": "0.7.4"
+    "commit": "162c56a5fe8e1967cf269f2718d5f5dd33637ebe",
+    "runtime_commit": "a0aaa8a89c5ce9049199fae1b7777e273b7d1305",
+    "version": "0.7.5"
   },
   "acceptance": {
-    "source": "automated_ci_and_3repo_chromium_verification_2026-11-21",
-    "candidate_runtime": "6710d78edcaf5ef837992818fb3b8d5c60214ada",
+    "source": "automated_ci_and_3repo_chromium_verification_2026-12-27",
+    "candidate_runtime": "28235e643706378369344607f843d19915073d34",
     "passed": [
-      "vertex_native_unit_and_http_42_of_42",
+      "vertex_native_unit_and_http_44_of_44",
       "core_reliability_17_of_17",
-      "jest_unit_24_suites_437_tests",
-      "playwright_vertex_and_reasoning_e2e_22_of_22",
-      "triad_chromium_e2e_gemini4_hydrogen_carbon_replay_and_bridges",
-      "worldinfo_prompt_activated_entries_and_entry_sources"
+      "personal_release_and_stack_18_of_18",
+      "pending_ownership_core_pre_and_post_bridge_15_of_15",
+      "jest_unit_58_of_58_suites",
+      "playwright_core_and_vertex_e2e_79_of_79",
+      "baibaoku_0_7_5_unit_and_png_patch_71_of_71",
+      "tools_1_2_1_deterministic_dist_and_suites",
+      "triad_and_daily_stack_chromium_e2e_zero_errors",
+      "worldinfo_inflight_epoch_and_case_overwrite_chrome_disk_e2e"
     ],
     "not_reported": [
-      "live_google_gemini4_prefix_mismatch_drop",
-      "live_google_hydrogen_flex",
+      "live_google_gemini4_neon_and_helium_flex_and_drop",
+      "nas_worlds_legacy_mixed_filter_count",
       "formal_nas_smoke",
       "candidate_image_id",
       "container_health",

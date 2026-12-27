@@ -14,17 +14,17 @@ ghcr.io/surgexw0508/sillytavern-personal@sha256:22973f7169fa694a0894b054e2b754cc
 
 2026-11-12再次核验：容器状态为`running`、RestartCount为0；Compose 标签确认项目名为`sillytavern`，容器名为`sillytavern`（宿主机 Compose 工作目录记为 `<NAS_ST_COMPOSE_DIR>`，配置文件为 `<NAS_ST_COMPOSE_DIR>/docker-compose.yml`）。挂载将 Compose 项目下的 `./config`、`./data`、`./plugins`、`./extensions` 分别映射到容器对应目录；外部媒体目录以只读方式挂载至 `/media/video-clips`。飞牛 Docker 已正式管理该 Compose 项目，无需迁移管理方式。
 
-切换 `v1.19.0-personal.3` 前的 NAS 实机基线（`v1.19.0-personal.1` 组合）：Tools 为 `personal/stable@2f6a9c54d2c906b4a0e44d20c12d0712552e393d`，origin 为个人 Fork，tracking 为 `origin/personal/stable`，工作区 clean；BaiBaoKu 于 2026-11-12 完成 Git 跟踪整理，分支 `personal/stable`，origin 为 `SurgeXW0508/baibaoku`，upstream 为 `baibai-git/baibaoku`，tracking 为 `origin/personal/stable`，工作区 clean，停留在 `4814830f`（实际运行 Runtime `b211a4e9`，`0.7.3`，保留备份分支 `backup/pre-personal-stable-20261112`）。
+切换 `v1.20.1-personal.1` 前的 NAS 实机基线（`v1.19.0-personal.1` 组合，部署前请按实机再次核对）：Tools 为 `personal/stable@2f6a9c54d2c906b4a0e44d20c12d0712552e393d`，origin 为个人 Fork，tracking 为 `origin/personal/stable`，工作区 clean；BaiBaoKu 于 2026-11-12 完成 Git 跟踪整理，分支 `personal/stable`，origin 为 `SurgeXW0508/baibaoku`，upstream 为 `baibai-git/baibaoku`，tracking 为 `origin/personal/stable`，工作区 clean，停留在 `4814830f`（实际运行 Runtime `b211a4e9`，`0.7.3`，保留备份分支 `backup/pre-personal-stable-20261112`）。
 
-2026-11-21 已统一发布下一正式版本 **`v1.19.0-personal.3`**（在 `v1.19.0-personal.2` 的 `9817c0e6` 基线上合入 `stage/worldinfo-prompt-activated-entries`，冻结 ST Runtime `6710d78edcaf5ef837992818fb3b8d5c60214ada`，配对保持不变的 `ST-BaiBai-Tools` `1.2.0` `personal/stable@84345b9ac394a093bb89d8251ab197335f8f0b5b` / Runtime `1e8d5a818e19c7deafee42808aa39033c25170a1` 与 `baibaoku` `0.7.4` `personal/stable@0f8bd4d167713234ed2b9a56a62b4b37bcaea610` / Runtime `e9d95265c77187446177e839a2b97975ebb2aa0d`），待用户按本文流程在 NAS 执行切换与实机 Smoke 后，再将 `PRODUCTION_BASELINE.json` 的 `current_production` 推进至 `v1.19.0-personal.3`。
+2026-12-27 已统一发布三仓联动升级正式版本 **`v1.20.1-personal.1`**（基于官方 `SillyTavern 1.20.1` `591f1ebe607ef8939317be695b4c6235b98ae4fc`，冻结 ST Runtime `28235e643706378369344607f843d19915073d34`，配对同步升级至 `personal/stable` 的 `ST-BaiBai-Tools` `1.2.1` `230d26bcd70e4307e345b74595bfbbac7a4dcb25` / Runtime `a541a46ec3c8f344aaee552036581bf4fc1e06d4` 与 `baibaoku` `0.7.5` `162c56a5fe8e1967cf269f2718d5f5dd33637ebe` / Runtime `a0aaa8a89c5ce9049199fae1b7777e273b7d1305`；跳过尚未实机部署的 `v1.19.0-personal.3` 直接升级至 `v1.20.1-personal.1`），待用户完成世界书备份/混合过滤只读统计、`config.yaml` 网络配置核对并在 NAS 执行切换与实机 Smoke 后，再将 `PRODUCTION_BASELINE.json` 的 `current_production` 推进至 `v1.20.1-personal.1`。
 
 正式镜像只确认真实环境已核验项；Candidate 与自动化测试结果单独记录，未在正式环境复验的能力不标通过。生产数据恢复和安全评估也不由 healthy 状态代替。
 
 ## 发布源与分支
 
-- `upstream/release`：纯官方release同步基线，当前`06bde939fb1e9c4c8d8641d810f0a916b5bce127`，不放个人策略。
+- `upstream/release`：纯官方release同步基线，当前`591f1ebe607ef8939317be695b4c6235b98ae4fc`（`1.20.1`），不放个人策略。
 - `stage/*`：独立开发和验证（合入且核验 `0 ahead` 后清理）。`release`：Personal正式稳定分支。
-- `personal-release.json`：审查过的版本、上游基线、Runtime SHA、两伴随仓库 `personal/stable` pin 和验收范围；修改并推送到`release`会触发`personal-release.yml`自动打Tag并构建推送GHCR镜像（当前已更新至 `v1.19.0-personal.3`）。
+- `personal-release.json`：审查过的版本、上游基线、Runtime SHA、两伴随仓库 `personal/stable` pin 和验收范围；修改并推送到`release`会触发`personal-release.yml`自动打Tag并构建推送GHCR镜像（当前已更新至 `v1.20.1-personal.1`）。
 - Shalistera仅为参考，不自动同步。任何组件更新都要先核查另两个组件，具体流程以canonical文档为准。
 
 长期流程：**Review → Stage → CI → Release/Tag → GHCR → NAS Compose → Health/Smoke**。只有经过审查和CI的候选才合入release，通过既有Personal Release Workflow生成版本化制品；不因官方或柏宝有新提交直接升级生产，也不顺手更新伴随插件。
